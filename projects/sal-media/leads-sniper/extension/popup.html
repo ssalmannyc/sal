@@ -368,6 +368,19 @@ html[data-theme="light"] .enrbtn{color:#fff}
 .obtn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .obtn.primary:hover:not(:disabled){background:var(--accent-hover);color:var(--accent-ink)}
 .obtn.primary:disabled{background:var(--bg-elevated);color:var(--text-muted);border-color:var(--border-crisp)}
+.expwrap{position:relative}
+/* fixed, not absolute: .botbar clips its children (overflow:hidden), and the
+   popup window is a fixed 780x600, so fixed coords are deterministic */
+.menu{position:fixed;bottom:52px;right:10px;z-index:50;min-width:230px;
+  background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:10px;
+  padding:5px;display:flex;flex-direction:column;gap:2px;box-shadow:0 10px 28px rgba(0,0,0,.35)}
+.mitem{display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;
+  padding:7px 10px;border-radius:7px;background:none;border:none;color:var(--text-primary);
+  font-size:12px;transition:background .12s}
+.mitem b{font-weight:800}
+.mitem span{font-size:10.5px;color:var(--text-muted)}
+.mitem:hover{background:var(--accent-glow)}
+.mitem:hover b{color:var(--accent)}
 
 /* ═══ TOAST ═══ */
 .toast{position:absolute;left:50%;bottom:14px;transform:translate(-50%,16px);z-index:40;
@@ -389,7 +402,7 @@ html[data-theme="light"] .enrbtn{color:#fff}
       </svg>
     </button>
     <div class="brand">LEADS SNIPER</div>
-    <span class="pill" id="ver-pill">v5.1.0</span>
+    <span class="pill" id="ver-pill">v5.2.0</span>
     <span class="pill ok" id="idb-pill">IDB</span>
 
     <div class="hdr-right">
@@ -659,8 +672,14 @@ html[data-theme="light"] .enrbtn{color:#fff}
       <button class="obtn" id="copy-emails-btn" title="Copy visible emails">EMAILS</button>
       <button class="obtn" id="copy-sites-btn" title="Copy visible websites">SITES</button>
       <button class="obtn" id="copy-wa-btn" title="Copy visible WhatsApp numbers">WA</button>
-      <button class="obtn" id="export-json-btn" disabled>JSON</button>
-      <button class="obtn primary" id="export-csv-btn" disabled>CSV</button>
+      <div class="expwrap">
+        <button class="obtn primary" id="export-btn" disabled>EXPORT ▾</button>
+        <div class="menu hidden" id="export-menu">
+          <button class="mitem" id="export-xlsx-btn"><b>Excel (.xlsx)</b><span>Styled sheet: frozen header, filters, real columns</span></button>
+          <button class="mitem" id="export-csv-btn"><b>CSV</b><span>Universal, imports anywhere</span></button>
+          <button class="mitem" id="export-json-btn"><b>JSON</b><span>Full structured data</span></button>
+        </div>
+      </div>
     </div>
   </div>
 </div>

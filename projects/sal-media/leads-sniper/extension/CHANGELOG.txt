@@ -1,6 +1,25 @@
 LEADS SNIPER v5.1.0 - AUDIT FIXES AND THE READABILITY PASS
 Base: v5.0.0. 25 December 2026.
 
+v5.2.0 - WELL-FORMATTED EXPORTS
+  - NEW: Excel (.xlsx) export - a real spreadsheet, not a CSV: bold white-on-
+    navy header row, frozen while scrolling, filter dropdowns on every
+    column, sensible column widths, Rating/Reviews as true numbers, phones
+    as text (leading + preserved, no ="..." hack needed). Built entirely
+    locally (hand-rolled zip + SpreadsheetML), no libraries, CSP-safe.
+  - Export buttons replaced by one EXPORT menu (Excel / CSV / JSON) with a
+    description of each format.
+  - Columns reordered lead-first in CSV and Excel: Name, Category, Rating,
+    Reviews, Phone, Email, Website ... with run bookkeeping (Keyword,
+    Source) moved to the back. Previously the sheet led with Keyword/Buyer
+    Type/City, burying the business name in column 5.
+  - JSON export now has keys in a stable human order (identity, contact,
+    channels, bookkeeping) and omits empty fields.
+  - Filenames are readable: leads-sniper_2026-12-25_14-30.xlsx instead of
+    leads_sniper_1766673512345.csv.
+  - Verified: xlsx opens cleanly in openpyxl/Excel (zip + XML validated),
+    CSV columns aligned, formula injection still neutralised everywhere.
+
 THIRD-PASS REVIEW (executed, not just read: 27 engine tests in Node against
 the real background.js/i18n.js, plus a 31-step click-through of the popup in
 headless Chromium - start/stop, live lead batches, block banner, star/

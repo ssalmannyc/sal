@@ -1,6 +1,6 @@
 'use strict';
 
-// Leads Sniper popup - v5.1.0
+// Leads Sniper popup - v5.2.0
 // Changes from 5.0.0 are listed in CHANGELOG.txt.
 
 // ── STATE ──────────────────────────────────────────────────────────────────────
@@ -352,9 +352,21 @@ function bindAllEvents() {
   document.getElementById('enrich-btn').addEventListener('click', handleEnrich);
 
 
-  // Export
-  document.getElementById('export-csv-btn').addEventListener('click', exportCSV);
-  document.getElementById('export-json-btn').addEventListener('click', exportJSON);
+  // Export menu (Excel / CSV / JSON)
+  const expMenu = document.getElementById('export-menu');
+  document.getElementById('export-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    expMenu.classList.toggle('hidden');
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.expwrap')) expMenu.classList.add('hidden');
+  });
+  [['export-xlsx-btn', exportXLSX], ['export-csv-btn', exportCSV], ['export-json-btn', exportJSON]].forEach(([id, fn]) => {
+    document.getElementById(id).addEventListener('click', () => {
+      expMenu.classList.add('hidden');
+      fn();
+    });
+  });
 
   // Quick copy
   document.getElementById('copy-phones-btn').addEventListener('click', () => copyList('phone', 'copy-phones-btn'));
@@ -1246,8 +1258,7 @@ function updateExportBar() {
   document.getElementById('web-stat').textContent = showContacts ? visible.filter(hasWebsite).length : 0;
   document.getElementById('phone-stat').textContent = visible.filter(l => l.phone).length;
   document.getElementById('email-stat').textContent = showContacts ? visible.filter(l => l.email).length : 0;
-  document.getElementById('export-csv-btn').disabled = visible.length === 0;
-  document.getElementById('export-json-btn').disabled = visible.length === 0;
+  document.getElementById('export-btn').disabled = visible.length === 0;
   // [4.8.0] enrich now works on the visible set, so it gates on the visible count
   document.getElementById('enrich-btn').disabled = !enriching && (visible.length === 0 || scraping);
   updateEnrichEta();
@@ -1671,56 +1682,217 @@ function csvPhoneCell(v) {
   return s ? '"=""' + s + '"""' : '""';
 }
 
-function exportCSV() {
+// Readable filename stamp: leads-sniper_2026-12-25_14-30 instead of epoch ms.
+function exportStamp() {
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '_' + p(d.getHours()) + '-' + p(d.getMinutes());
+}
+
+// One table definition shared by CSV and Excel, ordered lead-first: the
+// things a human acts on (name, phone, email, website) come before the
+// run bookkeeping (keyword, source).
+const EXPORT_NUM_COLS = new Set(['Rating', 'Reviews']);
+const EXPORT_PHONE_COLS = new Set(['Phone', 'Phone E164', 'WhatsApp']);
+
+function exportTable() {
   const data = getVisibleLeads();
-  if (!data.length) return;
-
-  // [4.8.0] contact columns are omitted entirely when the toggle is off, and
-  // the per-lead status columns are new
-  const headers = ['Keyword','Buyer Type','City','Source','Name','Category','Rating','Reviews','Address','Phone','Phone E164','Country'];
-  if (showContacts) headers.push('Email','Email MX','Website','Website Source','WhatsApp','LinkedIn','Facebook','Instagram','YouTube','Telegram','TikTok');
-  headers.push('Starred','Contacted','Status','Maps URL');
-
+  const headers = ['Name', 'Category', 'Rating', 'Reviews', 'Phone', 'Phone E164', 'Country'];
+  if (showContacts) headers.push('Email', 'Email MX', 'Website', 'Website Source', 'WhatsApp', 'LinkedIn', 'Facebook', 'Instagram', 'YouTube', 'Telegram', 'TikTok');
+  headers.push('Address', 'City', 'Keyword', 'Buyer Type', 'Source', 'Starred', 'Contacted', 'Status', 'Maps URL');
   const rows = data.map(l => {
     const m = metaOf(l);
     const r = [
-      csvCell(l.keyword),
-      csvCell(buyerTypeOf(l.keyword)),
-      csvCell(cityOf(l.keyword)),
-      csvCell(SOURCE_LABELS[l.source] || l.source || 'Google Maps'),
-      csvCell(l.name),
-      csvCell(l.category),
-      csvCell(l.rating !== null && l.rating !== undefined ? l.rating : ''),
-      csvCell(l.reviews !== null && l.reviews !== undefined ? l.reviews : ''),
-      csvCell(l.address),
-      csvPhoneCell(l.phone),
-      csvPhoneCell(l.phoneE164),
-      csvCell(l.phoneCountry || '')
+      l.name, l.category,
+      l.rating !== null && l.rating !== undefined ? l.rating : '',
+      l.reviews !== null && l.reviews !== undefined ? l.reviews : '',
+      l.phone, l.phoneE164, l.phoneCountry || ''
     ];
     if (showContacts) {
       r.push(
-        csvCell(l.emails || l.email),
-        csvCell(l.emailVerified || ''),
-        csvCell(l.website),
-        csvCell(l.websiteDiscovered ? 'discovered' : (l.website ? 'listed' : '')),
-        csvPhoneCell(l.whatsapp),
-        csvCell(l.linkedin), csvCell(l.facebook), csvCell(l.instagram),
-        csvCell(l.youtube), csvCell(l.telegram), csvCell(l.tiktok)
+        l.emails || l.email, l.emailVerified || '', l.website,
+        l.websiteDiscovered ? 'discovered' : (l.website ? 'listed' : ''),
+        l.whatsapp, l.linkedin, l.facebook, l.instagram,
+        l.youtube, l.telegram, l.tiktok
       );
     }
     r.push(
-      csvCell(m.star ? 'Yes' : ''),
-      csvCell(m.contacted ? 'Yes' : ''),
-      csvCell(l.status || (l.open === undefined ? '' : (l.open ? 'Open' : 'Closed'))),
-      csvCell(l.mapsUrl)
+      l.address, cityOf(l.keyword), l.keyword, buyerTypeOf(l.keyword),
+      SOURCE_LABELS[l.source] || l.source || 'Google Maps',
+      m.star ? 'Yes' : '', m.contacted ? 'Yes' : '',
+      l.status || (l.open === undefined ? '' : (l.open ? 'Open' : 'Closed')),
+      l.mapsUrl
     );
     return r;
   });
+  return { headers, rows };
+}
 
-  const csv = '﻿' + [headers.map(csvCell).join(','), ...rows.map(r => r.join(','))].join('\r\n');
-  triggerDownload(csv, 'leads_sniper_' + Date.now() + '.csv', 'text/csv;charset=utf-8');
-  logLine('Exported ' + data.length + ' leads to CSV', 'ok');
-  toast('CSV downloaded · ' + data.length + ' leads');
+function exportCSV() {
+  const t = exportTable();
+  if (!t.rows.length) return;
+  const line = r => r.map((v, i) => EXPORT_PHONE_COLS.has(t.headers[i]) ? csvPhoneCell(v) : csvCell(v)).join(',');
+  const csv = '﻿' + [t.headers.map(csvCell).join(','), ...t.rows.map(line)].join('\r\n');
+  triggerDownload(csv, 'leads-sniper_' + exportStamp() + '.csv', 'text/csv;charset=utf-8');
+  logLine('Exported ' + t.rows.length + ' leads to CSV', 'ok');
+  toast('CSV downloaded · ' + t.rows.length + ' leads');
+}
+
+// ── EXCEL (.xlsx) EXPORT ──────────────────────────────────────────────────────
+// A real spreadsheet with a styled, frozen, filterable header is what "open
+// the export and it just looks right" means; CSV cannot carry any of that.
+// Built entirely locally (stored-zip + SpreadsheetML), no libraries, CSP-safe.
+// Inline strings are never parsed as formulas, so phones keep their + signs
+// and a hostile "=cmd|..." business name is inert by construction.
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+// Minimal ZIP writer, STORED entries only (xlsx readers accept uncompressed).
+function zipStore(files) {
+  const enc = new TextEncoder();
+  const u16 = v => [v & 255, (v >>> 8) & 255];
+  const u32 = v => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+  const now = new Date();
+  const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  files.forEach(f => {
+    const name = enc.encode(f.name);
+    const data = enc.encode(f.text);
+    const crc = crc32(data);
+    const head = new Uint8Array([
+      0x50, 0x4B, 0x03, 0x04, ...u16(20), ...u16(0x0800), ...u16(0),
+      ...u16(dosTime), ...u16(dosDate), ...u32(crc),
+      ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0)
+    ]);
+    parts.push(head, name, data);
+    central.push({ name, len: data.length, crc, offset });
+    offset += head.length + name.length + data.length;
+  });
+  const cdStart = offset;
+  central.forEach(e => {
+    const rec = new Uint8Array([
+      0x50, 0x4B, 0x01, 0x02, ...u16(20), ...u16(20), ...u16(0x0800), ...u16(0),
+      ...u16(dosTime), ...u16(dosDate), ...u32(e.crc), ...u32(e.len), ...u32(e.len),
+      ...u16(e.name.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(e.offset)
+    ]);
+    parts.push(rec, e.name);
+    offset += rec.length + e.name.length;
+  });
+  const eocd = new Uint8Array([
+    0x50, 0x4B, 0x05, 0x06, ...u16(0), ...u16(0), ...u16(central.length), ...u16(central.length),
+    ...u32(offset - cdStart), ...u32(cdStart), ...u16(0)
+  ]);
+  parts.push(eocd);
+  return new Blob(parts, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
+function xmlEsc(s) {
+  return String(s === null || s === undefined ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+}
+
+function colRef(n) {
+  let s = '';
+  while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); }
+  return s;
+}
+
+function exportXLSX() {
+  const t = exportTable();
+  if (!t.rows.length) return;
+
+  const WIDTHS = {
+    Name: 32, Category: 20, Phone: 17, 'Phone E164': 15, Country: 9,
+    Email: 28, 'Email MX': 10, Website: 28, 'Website Source': 13, WhatsApp: 15,
+    LinkedIn: 24, Facebook: 24, Instagram: 24, YouTube: 24, Telegram: 20, TikTok: 20,
+    Address: 38, City: 18, Keyword: 26, 'Buyer Type': 14, Source: 13,
+    Starred: 8, Contacted: 10, Status: 12, 'Maps URL': 34
+  };
+  const cols = t.headers.map((h, i) =>
+    '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + (WIDTHS[h] || 13) + '" customWidth="1"/>').join('');
+  const headCells = t.headers.map(h =>
+    '<c t="inlineStr" s="1"><is><t>' + xmlEsc(h) + '</t></is></c>').join('');
+  const bodyRows = t.rows.map(r => '<row>' + r.map((v, i) => {
+    if (EXPORT_NUM_COLS.has(t.headers[i]) && v !== '' && v !== null && v !== undefined && isFinite(v)) {
+      return '<c><v>' + Number(v) + '</v></c>';
+    }
+    const s = String(v === null || v === undefined ? '' : v);
+    if (!s) return '<c/>';
+    return '<c t="inlineStr"><is><t' + (/^\s|\s$/.test(s) ? ' xml:space="preserve"' : '') + '>' +
+      xmlEsc(s.slice(0, 32000)) + '</t></is></c>';
+  }).join('') + '</row>').join('');
+
+  const ref = 'A1:' + colRef(t.headers.length) + (t.rows.length + 1);
+  const sheet = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+    '<sheetFormatPr defaultRowHeight="16"/>' +
+    '<cols>' + cols + '</cols>' +
+    '<sheetData><row>' + headCells + '</row>' + bodyRows + '</sheetData>' +
+    '<autoFilter ref="' + ref + '"/>' +
+    '</worksheet>';
+  const styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>' +
+    '<font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+    '<fills count="3"><fill><patternFill patternType="none"/></fill>' +
+    '<fill><patternFill patternType="gray125"/></fill>' +
+    '<fill><patternFill patternType="solid"><fgColor rgb="FF0F172A"/><bgColor rgb="FF0F172A"/></patternFill></fill></fills>' +
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+    '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+    '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs>' +
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
+    '</styleSheet>';
+  const workbook = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+    '<sheets><sheet name="Leads" sheetId="1" r:id="rId1"/></sheets></workbook>';
+  const wbRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+    '</Relationships>';
+  const rootRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+    '</Relationships>';
+  const ctypes = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+    '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+    '</Types>';
+
+  const blob = zipStore([
+    { name: '[Content_Types].xml', text: ctypes },
+    { name: '_rels/.rels', text: rootRels },
+    { name: 'xl/workbook.xml', text: workbook },
+    { name: 'xl/_rels/workbook.xml.rels', text: wbRels },
+    { name: 'xl/styles.xml', text: styles },
+    { name: 'xl/worksheets/sheet1.xml', text: sheet }
+  ]);
+  triggerDownload(blob, 'leads-sniper_' + exportStamp() + '.xlsx');
+  logLine('Exported ' + t.rows.length + ' leads to Excel', 'ok');
+  toast('Excel downloaded · ' + t.rows.length + ' leads');
 }
 
 // ── QUICK COPY (visible leads) ────────────────────────────────────────────────
@@ -1738,10 +1910,32 @@ function copyList(field, btnId) {
   }).catch(() => {});
 }
 
+// JSON comes out with keys in a stable, human order (identity, contact,
+// channels, run bookkeeping) instead of raw scrape-arrival order, and empty
+// fields are left out so the file reads clean.
+const JSON_FIELD_ORDER = [
+  'name', 'category', 'rating', 'reviews',
+  'phone', 'phoneE164', 'phoneCountry', 'whatsapp', 'whatsappInferred',
+  'email', 'emails', 'emailVerified', 'website', 'websiteDiscovered',
+  'linkedin', 'facebook', 'instagram', 'youtube', 'telegram', 'tiktok',
+  'address', 'keyword', 'source', 'status', 'open', 'lat', 'lon', 'mapsUrl'
+];
+
+function orderedLead(l) {
+  const out = {};
+  JSON_FIELD_ORDER.forEach(k => {
+    if (l[k] !== undefined && l[k] !== null && l[k] !== '') out[k] = l[k];
+  });
+  Object.keys(l).forEach(k => {
+    if (!(k in out) && l[k] !== undefined && l[k] !== null && l[k] !== '') out[k] = l[k];
+  });
+  return out;
+}
+
 function exportJSON() {
   const data = getVisibleLeads().map(l => {
     const m = metaOf(l);
-    const out = Object.assign({}, l, { starred: !!m.star, contacted: !!m.contacted });
+    const out = Object.assign(orderedLead(l), { starred: !!m.star, contacted: !!m.contacted });
     if (!showContacts) {
       delete out.website; delete out.email; delete out.emails;
       delete out.linkedin; delete out.facebook; delete out.instagram;
@@ -1750,13 +1944,13 @@ function exportJSON() {
     return out;
   });
   if (!data.length) return;
-  triggerDownload(JSON.stringify(data, null, 2), 'leads_sniper_' + Date.now() + '.json', 'application/json');
+  triggerDownload(JSON.stringify(data, null, 2), 'leads-sniper_' + exportStamp() + '.json', 'application/json');
   logLine('Exported ' + data.length + ' leads to JSON', 'ok');
   toast('JSON downloaded · ' + data.length + ' leads');
 }
 
 function triggerDownload(content, filename, mimeType) {
-  const blob = new Blob([content], { type: mimeType });
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1771,6 +1965,7 @@ function triggerDownload(content, filename, mimeType) {
 if (typeof globalThis !== 'undefined') {
   globalThis.__lsPopupTest = {
     buildBuyerLines, buyerTypeOf, cityOf, parseCustomCities,
-    estimateSeconds, humanDuration, csvCell, csvPhoneCell, esc, shortenUrl
+    estimateSeconds, humanDuration, csvCell, csvPhoneCell, esc, shortenUrl,
+    exportTable, exportStamp, orderedLead, crc32, zipStore, xmlEsc, colRef
   };
 }
