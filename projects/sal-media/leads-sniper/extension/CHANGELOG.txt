@@ -1,6 +1,22 @@
 LEADS SNIPER v5.1.0 - AUDIT FIXES AND THE READABILITY PASS
 Base: v5.0.0. 25 December 2026.
 
+THIRD-PASS REVIEW (executed, not just read: 27 engine tests in Node against
+the real background.js/i18n.js, plus a 31-step click-through of the popup in
+headless Chromium - start/stop, live lead batches, block banner, star/
+contacted/delete, filters, search, CSV content, inspector notes, saved
+queues, buyer hunter, custom regions, clear confirm, theme)
+  - FOUND SHIPPED-IN-5.0 BUG: the Has Site / No Site and Any / Starred /
+    New filter buttons were completely dead. The click handler looks for
+    class "seg" on the button, and the 5.0 rebuild dropped that class from
+    all six buttons. Clicking them did nothing at all. Fixed; verified by
+    the click-through test.
+  - resuming with a missing checkpoint no longer leaves the popup stuck on
+    "RESUMING..." - the worker now answers with a stopped status.
+  - everything else passed: XSS injection attempt stays inert, CSV columns
+    stay aligned and formulas are neutralised, notes persist to IndexedDB,
+    buyer queue builds correctly, clear needs its second press.
+
 SECOND-PASS REVIEW (same day, rendered and verified in headless Chromium)
   - bottom bar overflowed 780px after the font bump and clipped the CSV
     button off-screen; paddings/gaps tightened, verified at 770/780 with

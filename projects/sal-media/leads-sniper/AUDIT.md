@@ -140,10 +140,33 @@ themes, all four panels, inspector open). Found and fixed:
 4. **Mission Setup height:** slimmed (textarea 78px, tighter chips/padding)
    so the feed keeps ~100px+ even with setup expanded.
 
-Noted, left as-is (low risk): POPUP_RESUME with an empty checkpoint returns
-silently while the popup shows "RESUMING…" until re-opened — unreachable in
-practice because the Resume button only appears when the worker just
-confirmed a valid checkpoint.
+## Third-pass review (executed tests, not just reading)
+The code was exercised, not only read:
+
+- **27 engine tests in Node** against the real `background.js` + `i18n.js`
+  (chrome APIs stubbed): keyword splitting, job building/order, selector
+  merge shape-validation, entity/obfuscation decoding, email extraction
+  ranking and vendor filtering, Bing redirect decoding, aggregator
+  rejection, block detection, locality extraction, OSM mapping, and
+  `toE164` across PK/US/international inputs. **All pass.**
+- **31-step click-through of the popup** in headless Chromium with a
+  message-bus stub: start/stop flow, live lead batches, job ring, dupes
+  counter, an XSS-payload business name (stays inert), block banner +
+  resume, star/contacted/delete, website filter, search, CSV content
+  (formula neutralised, columns aligned, BOM present), inspector notes
+  persisting to IndexedDB, whole-queue save, buyer-queue build, custom
+  regions, clear double-press, theme toggle. **All pass, zero page errors.**
+
+Found and fixed in this pass:
+
+1. **The feed filter bars were dead — shipped broken in v5.0.0.** The six
+   Has Site / No Site / Any / Starred / New buttons lack the `seg` class the
+   delegated click handler requires (`e.target.closest('.seg')`), so
+   clicking any of them did nothing whatsoever. Restored the class on all
+   six; the click-through test now proves filtering works.
+2. **POPUP_RESUME with a missing checkpoint** (noted in pass 2) is now
+   fixed: the worker answers with a stopped STATUS_UPDATE instead of
+   returning silently, so the popup can never hang on "RESUMING…".
 
 ## Verification run
 - `node --check` passes on all 6 JS files.

@@ -1114,7 +1114,12 @@ function handleMessage(msg, sender, sendResponse) {
   if (msg.type === 'POPUP_RESUME') {
     (async () => {
       const st = await LSDB.localGet('runState', null);
-      if (!st || !st.jobs || !st.jobs.length) return;
+      if (!st || !st.jobs || !st.jobs.length) {
+        // The popup has already flipped into the running UI; without this it
+        // would show RESUMING… forever when the checkpoint is gone.
+        notifyPopup({ type: 'STATUS_UPDATE', scraping: false, total: leads.length });
+        return;
+      }
       await loadSelectorConfig();
       leads = await LSDB.get('leads', []);
       jobs = st.jobs;
