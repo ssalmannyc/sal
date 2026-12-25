@@ -575,7 +575,10 @@ function runNextJob() {
   });
   if (job.source === 'google' || job.source === 'bing') {
     openSourceTab(job.source, job.keyword).then(() => {
-      if (scraping) sendStartToContent(job.source, runSpeed);
+      // The failsafe can resolve this promise long after the job has already
+      // advanced (e.g. the tab was closed); don't start a scrape for a job
+      // that is no longer current.
+      if (scraping && currentJob() === job) sendStartToContent(job.source, runSpeed);
     });
   } else if (job.source === 'osm') {
     runOsmJob(job).then(advanceJob);

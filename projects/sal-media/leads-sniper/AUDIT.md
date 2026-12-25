@@ -118,6 +118,33 @@ every copy/export/save) were added. Both themes were kept, palette untouched.
 - Remote selector config is data-only (shape-validated JSON, https-only,
   6-hour cache) — MV3-compliant.
 
+## Second-pass review (post-v5.1.0)
+A second full pass over the rebuilt extension, including rendering the popup
+in headless Chromium (stubbed `chrome.*` APIs, 780×600, sample leads, both
+themes, all four panels, inspector open). Found and fixed:
+
+1. **Bottom bar overflow (introduced by the readability pass):** the larger
+   fonts pushed the bar to 798px and clipped the primary CSV button
+   off-screen. Paddings/gaps tightened; re-measured at 770/780 with zero
+   overflow anywhere in the layout.
+2. **Stale-job race (introduced by the failsafe fix):** a tab-load promise
+   resolving late (25s failsafe after a closed tab) could send
+   START_SCRAPING for a job that had already advanced. The start is now
+   guarded by `currentJob() === job`.
+3. **Phantom-run UI (pre-existing):** if the worker dies mid-run, storage
+   keeps `scraping: true` and the reopened popup showed a running scrape
+   forever, timer and all. The popup now runs `loadStorage()` then
+   `syncBackgroundState()` in sequence and reconciles with the worker's live
+   answer; during a genuine live run it also adopts the worker's lead list,
+   which is fresher than the debounced storage copy.
+4. **Mission Setup height:** slimmed (textarea 78px, tighter chips/padding)
+   so the feed keeps ~100px+ even with setup expanded.
+
+Noted, left as-is (low risk): POPUP_RESUME with an empty checkpoint returns
+silently while the popup shows "RESUMING…" until re-opened — unreachable in
+practice because the Resume button only appears when the worker just
+confirmed a valid checkpoint.
+
 ## Verification run
 - `node --check` passes on all 6 JS files.
 - `manifest.json` parses; MV3 shape intact.

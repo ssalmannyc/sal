@@ -1,6 +1,20 @@
 LEADS SNIPER v5.1.0 - AUDIT FIXES AND THE READABILITY PASS
 Base: v5.0.0. 25 December 2026.
 
+SECOND-PASS REVIEW (same day, rendered and verified in headless Chromium)
+  - bottom bar overflowed 780px after the font bump and clipped the CSV
+    button off-screen; paddings/gaps tightened, verified at 770/780 with
+    no overflow anywhere else.
+  - a tab-load promise that settles late (failsafe after a closed tab)
+    could start a scrape for a job that had already advanced; the start
+    is now guarded by "is this still the current job".
+  - if the worker dies mid-run, storage still says scraping=true and the
+    popup showed a phantom run forever; the popup now reconciles against
+    the worker's live state on open (and adopts the worker's fresher
+    lead list during a live run).
+  - mission setup slimmed slightly so the feed keeps more height while
+    it is open.
+
 ENGINE FIXES (bugs found in a full-code audit)
   - background: openSourceTab could wait forever for a tab 'complete' event
     that never fires (hung page, closed tab, event raced past the listener).

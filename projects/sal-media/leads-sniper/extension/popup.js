@@ -162,9 +162,11 @@ document.addEventListener('DOMContentLoaded', () => {
   renderBuyerChips();
   populateTypeFilter();
   bindAllEvents();
-  loadStorage();
   listenToBackground();
-  syncBackgroundState();
+  // Storage first, then the worker: syncBackgroundState reconciles the UI
+  // against the worker's live state, so it must run after loadStorage has
+  // painted the stored state, not race it.
+  loadStorage().then(syncBackgroundState);
 });
 
 // ── [4.8.0] ACTIVITY LOG ───────────────────────────────────────────────────────
@@ -1397,6 +1399,19 @@ function syncBackgroundState() {
     if (chrome.runtime.lastError || !res) return;
     if (res.enriching) setEnrichUI(true);
     if (res.jobTotal) { jobTotal = res.jobTotal; jobIndex = res.jobIndex || 0; updateRing(); }
+
+    // The stored scraping flag can be stale: if the worker died mid-run it
+    // reboots with scraping=false while storage still says true, and the
+    // popup would show a phantom run forever. The worker's answer wins.
+    if (!res.scraping && scraping) onScrapingStopped();
+    // During a live run the worker's lead list is fresher than the debounced
+    // storage copy loadStorage painted.
+    if (res.scraping && Array.isArray(res.leads) && res.leads.length > leads.length) {
+      leads = res.leads;
+      renderFeed();
+      updateCounters();
+      updateExportBar();
+    }
 
     // [4.9.0] An interrupted run keeps its checkpoint, so it can be picked up
     // rather than restarted from the first keyword.
