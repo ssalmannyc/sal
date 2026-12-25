@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<title>Leads Sniper</title>
+<style>
+/* ═══ LEADS SNIPER v5.0.0 ═══════════════════════════════════════════════════
+   Layout and palette implemented from the Option B mockup. Everything is
+   local: no Tailwind CDN, no icon CDN, no webfont CDN, no inline handlers.
+   An MV3 extension page runs under script-src 'self', so all three would be
+   blocked outright. Fonts fall back to the platform UI stack, which is what
+   the rest of the browser chrome uses anyway.
+   ══════════════════════════════════════════════════════════════════════════ */
+
+:root,
+html[data-theme="dark"]{
+  --bg-popup:#090D16; --bg-rail:#0C111E; --bg-surface:#111827; --bg-elevated:#161F33;
+  --border-crisp:#1E293B; --border-strong:#334155;
+  --text-primary:#F8FAFC; --text-secondary:#CBD5E1; --text-muted:#64748B;
+  --accent:#F59E0B; --accent-hover:#D97706; --accent-glow:rgba(245,158,11,.22);
+  --accent-ink:#0B101B;
+  --scroll-thumb:#1E293B; --scroll-track:#090D16;
+  --ok:#34D399; --ok-bg:rgba(52,211,153,.12); --ok-bd:rgba(52,211,153,.35);
+  --warn:#FBBF24; --warn-bg:rgba(251,191,36,.12); --warn-bd:rgba(251,191,36,.35);
+  --err:#F87171; --err-bg:rgba(248,113,113,.12); --err-bd:rgba(248,113,113,.35);
+  --info:#60A5FA; --info-bg:rgba(96,165,250,.12); --info-bd:rgba(96,165,250,.35);
+  --violet:#A78BFA; --violet-bg:rgba(167,139,250,.12); --violet-bd:rgba(167,139,250,.35);
+  --wa:#25D366; --wa-bg:rgba(37,211,102,.12); --wa-bd:rgba(37,211,102,.38);
+}
+html[data-theme="light"]{
+  --bg-popup:#F8FAFC; --bg-rail:#FFFFFF; --bg-surface:#FFFFFF; --bg-elevated:#F1F5F9;
+  --border-crisp:#E2E8F0; --border-strong:#CBD5E1;
+  --text-primary:#0F172A; --text-secondary:#475569; --text-muted:#94A3B8;
+  --accent:#2563EB; --accent-hover:#1D4ED8; --accent-glow:rgba(37,99,235,.16);
+  --accent-ink:#FFFFFF;
+  --scroll-thumb:#CBD5E1; --scroll-track:#F1F5F9;
+  --ok:#059669; --ok-bg:rgba(5,150,105,.10); --ok-bd:rgba(5,150,105,.30);
+  --warn:#B45309; --warn-bg:rgba(180,83,9,.10); --warn-bd:rgba(180,83,9,.28);
+  --err:#DC2626; --err-bg:rgba(220,38,38,.10); --err-bd:rgba(220,38,38,.28);
+  --info:#1D4ED8; --info-bg:rgba(29,78,216,.10); --info-bd:rgba(29,78,216,.28);
+  --violet:#6D28D9; --violet-bg:rgba(109,40,217,.10); --violet-bd:rgba(109,40,217,.28);
+  --wa:#15803D; --wa-bg:rgba(21,128,61,.10); --wa-bd:rgba(21,128,61,.30);
+}
+
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  width:780px;height:600px;overflow:hidden;
+  background:var(--bg-popup);color:var(--text-primary);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  font-size:13px;line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+  transition:background .18s,color .18s;
+}
+.mutetext{font-size:11.5px;color:var(--text-muted);line-height:1.5}
+.mono{font-family:ui-monospace,"SF Mono","Cascadia Mono",Consolas,"Liberation Mono",monospace}
+::-webkit-scrollbar{width:7px;height:7px}
+::-webkit-scrollbar-track{background:var(--scroll-track)}
+::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:4px}
+::-webkit-scrollbar-thumb:hover{background:var(--border-strong)}
+button,input,select,textarea{font-family:inherit;outline:none}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{
+  box-shadow:0 0 0 2px var(--accent-glow);border-color:var(--accent)
+}
+.hidden{display:none !important}
+#app{display:flex;flex-direction:column;height:600px}
+
+/* ═══ HEADER ═══ */
+.hdr{height:50px;flex-shrink:0;display:flex;align-items:center;gap:9px;padding:0 12px;
+  background:var(--bg-rail);border-bottom:1px solid var(--border-crisp)}
+.logo{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,var(--accent),var(--accent-hover));
+  display:flex;align-items:center;justify-content:center;flex-shrink:0;border:none;padding:0}
+.brand{font-size:14.5px;font-weight:800;letter-spacing:.5px;white-space:nowrap}
+.pill{font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:6px;white-space:nowrap;
+  background:var(--accent-glow);color:var(--accent);border:1px solid var(--accent-bd,transparent)}
+.pill.ok{background:var(--ok-bg);color:var(--ok);border:1px solid var(--ok-bd)}
+.hdr-right{margin-left:auto;display:flex;align-items:center;gap:9px}
+.runbox{display:flex;align-items:center;gap:8px;background:var(--bg-surface);
+  border:1px solid var(--border-crisp);border-radius:9px;padding:4px 10px}
+.ringwrap{position:relative;width:26px;height:26px;flex-shrink:0}
+.ringwrap svg{transform:rotate(-90deg);width:26px;height:26px}
+.ring-bg{fill:none;stroke:var(--border-crisp);stroke-width:3}
+.ring-fg{fill:none;stroke:var(--accent);stroke-width:3;stroke-linecap:round;
+  stroke-dasharray:63;stroke-dashoffset:63;transition:stroke-dashoffset .4s}
+.ring-ctr{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-size:9px;font-weight:800;color:var(--text-primary)}
+.jobtxt{font-size:11.5px;font-weight:700;letter-spacing:.4px;white-space:nowrap}
+.sep{width:1px;height:16px;background:var(--border-crisp)}
+.timer{font-size:11.5px;color:var(--text-secondary);white-space:nowrap}
+.iconbtn{width:30px;height:30px;border-radius:8px;background:var(--bg-surface);
+  border:1px solid var(--border-crisp);color:var(--text-secondary);
+  display:flex;align-items:center;justify-content:center;transition:all .15s}
+.iconbtn:hover{border-color:var(--accent);color:var(--accent)}
+.themebtn{width:auto;padding:0 10px;gap:6px;font-size:11.5px;font-weight:700}
+
+/* ═══ BODY: RAIL + CONTENT ═══ */
+.body{flex:1;display:flex;min-height:0}
+.rail{width:72px;flex-shrink:0;background:var(--bg-rail);border-right:1px solid var(--border-crisp);
+  display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:4px}
+.railbtn{width:62px;padding:8px 2px;border-radius:10px;background:transparent;border:none;
+  color:var(--text-muted);display:flex;flex-direction:column;align-items:center;gap:4px;
+  font-size:10.5px;font-weight:700;letter-spacing:.2px;transition:all .15s;position:relative}
+.railbtn:hover{background:var(--bg-surface);color:var(--text-secondary)}
+.railbtn.on{background:var(--accent-glow);color:var(--accent)}
+.railbtn svg{width:19px;height:19px}
+.railbadge{position:absolute;top:3px;right:9px;min-width:16px;height:16px;padding:0 4px;
+  border-radius:8px;background:var(--err);color:#fff;font-size:9.5px;font-weight:800;
+  display:flex;align-items:center;justify-content:center}
+.railbadge.zero{display:none}
+.rail-sp{flex:1}
+
+.content{flex:1;min-width:0;display:flex;flex-direction:column;position:relative;overflow:hidden}
+/* The inspector parks off-canvas at translateX(100%). Without clipping here it
+   extends the document to 1080px and the popup gains a horizontal scrollbar. */
+.view{flex:1;min-height:0;display:flex;flex-direction:column}
+.view.scroll{overflow-y:auto}
+
+/* ═══ MISSION SETUP ═══ */
+.missionbar{display:flex;align-items:center;gap:9px;padding:8px 11px;flex-shrink:0;
+  border-bottom:1px solid var(--border-crisp);background:var(--bg-popup)}
+.mtoggle{display:flex;align-items:center;gap:6px;padding:6px 11px;border-radius:8px;
+  background:var(--bg-surface);border:1px solid var(--border-strong);color:var(--text-primary);
+  font-size:12px;font-weight:700;transition:all .15s}
+.mtoggle:hover{border-color:var(--accent);color:var(--accent)}
+.mcaret{transition:transform .2s;display:inline-block}
+.mcaret.open{transform:rotate(180deg)}
+.msummary{flex:1;min-width:0;font-size:12px;color:var(--text-secondary);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.msummary b{color:var(--accent);font-weight:800}
+.chkpill{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;
+  background:var(--bg-surface);border:1px solid var(--border-crisp);
+  font-size:11.5px;font-weight:700;color:var(--text-secondary);user-select:none;transition:all .15s}
+.chkpill:hover{border-color:var(--border-strong)}
+.chkpill.on{background:var(--accent-glow);border-color:var(--accent);color:var(--accent)}
+.chkbox{width:14px;height:14px;border-radius:4px;border:1.5px solid currentColor;flex-shrink:0;
+  display:flex;align-items:center;justify-content:center;font-size:10.5px;line-height:1}
+.runbtn{display:flex;align-items:center;gap:7px;padding:8px 16px;border-radius:9px;border:none;
+  background:var(--accent);color:var(--accent-ink);font-size:12.5px;font-weight:800;
+  letter-spacing:.3px;transition:all .15s;white-space:nowrap}
+.runbtn:hover{background:var(--accent-hover)}
+.runbtn.stop{background:var(--err);color:#fff}
+
+.missionbody{flex-shrink:0;border-bottom:1px solid var(--border-crisp);padding:10px 11px;
+  display:grid;grid-template-columns:1fr 280px;gap:12px;background:var(--bg-popup)}
+.lbl{font-size:10px;font-weight:800;letter-spacing:.7px;color:var(--text-muted);
+  margin-bottom:6px;display:flex;align-items:center;justify-content:space-between;gap:6px}
+.linkbtn{background:none;border:none;color:var(--accent);font-size:10.5px;font-weight:700;padding:0}
+.linkbtn:hover{text-decoration:underline}
+textarea.kw{width:100%;height:88px;resize:none;border-radius:9px;padding:9px 11px;
+  background:var(--bg-surface);border:1px solid var(--border-crisp);color:var(--text-primary);
+  font-family:ui-monospace,"SF Mono",Consolas,monospace;font-size:12px;line-height:1.65;transition:border-color .15s}
+textarea.kw:focus{border-color:var(--accent)}
+.srcgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.srcchip{display:flex;align-items:center;gap:6px;padding:8px 10px;border-radius:9px;
+  background:var(--bg-surface);border:1px solid var(--border-crisp);color:var(--text-muted);
+  font-size:11.5px;font-weight:700;transition:all .15s;text-align:left}
+.srcchip:hover{border-color:var(--border-strong)}
+.srcchip .tick{margin-left:auto;opacity:0;transition:opacity .15s}
+.srcchip.on{color:var(--text-primary)}
+.srcchip.on .tick{opacity:1}
+.srcchip.on[data-src="google"]{background:var(--info-bg);border-color:var(--info-bd);color:var(--info)}
+.srcchip.on[data-src="bing"]{background:var(--ok-bg);border-color:var(--ok-bd);color:var(--ok)}
+.srcchip.on[data-src="osm"]{background:var(--violet-bg);border-color:var(--violet-bd);color:var(--violet)}
+.srcchip.on[data-src="yelp"]{background:var(--err-bg);border-color:var(--err-bd);color:var(--err)}
+.segrow{display:flex;border:1px solid var(--border-crisp);border-radius:8px;overflow:hidden}
+.segrow button{flex:1;padding:7px 5px;background:transparent;border:none;color:var(--text-muted);
+  font-size:11px;font-weight:700;transition:all .15s}
+.segrow button+button{border-left:1px solid var(--border-crisp)}
+.segrow button:hover:not(.on){background:var(--bg-surface);color:var(--text-secondary)}
+.segrow button.on{background:var(--accent-glow);color:var(--accent)}
+.dupes{font-size:10.5px;color:var(--text-muted);text-align:right;margin-top:5px}
+.dupes b{color:var(--warn)}
+
+/* ═══ FILTER ROWS ═══ */
+.fbar{display:flex;align-items:center;gap:6px;padding:7px 11px;flex-shrink:0;
+  border-bottom:1px solid var(--border-crisp);overflow:hidden}
+.srch{flex:1;min-width:0;height:32px;border-radius:8px;padding:0 11px;
+  background:var(--bg-surface);border:1px solid var(--border-crisp);color:var(--text-primary);
+  font-size:12px;transition:border-color .15s}
+.srch:focus{border-color:var(--accent)}
+.srch::placeholder{color:var(--text-muted)}
+.statchip{display:flex;align-items:center;gap:4px;padding:6px 9px;border-radius:7px;
+  background:var(--bg-surface);border:1px solid var(--border-crisp);
+  font-size:11px;font-weight:700;color:var(--text-muted);white-space:nowrap;flex-shrink:0}
+.statchip b{color:var(--text-primary);font-weight:800}
+.statchip.acc b{color:var(--accent)}
+.sel{height:30px;border-radius:7px;padding:0 6px;background:var(--bg-surface);
+  border:1px solid var(--border-crisp);color:var(--text-secondary);
+  font-size:11px;font-weight:700;flex-shrink:0;max-width:110px}
+.sel:focus{border-color:var(--accent)}
+
+/* ═══ BLOCK BANNER ═══ */
+.blockbar{display:none;align-items:center;gap:9px;padding:8px 11px;flex-shrink:0;
+  background:var(--err-bg);border-bottom:1px solid var(--err-bd)}
+.blockbar.on{display:flex}
+.blockbar .bt{flex:1;min-width:0;font-size:11.5px;color:var(--err);line-height:1.45}
+.minibtn{padding:6px 10px;border-radius:7px;background:var(--bg-surface);
+  border:1px solid var(--border-strong);color:var(--text-primary);
+  font-size:10.5px;font-weight:800;letter-spacing:.3px;flex-shrink:0;transition:all .15s}
+.minibtn:hover{border-color:var(--accent);color:var(--accent)}
+.minibtn.wide{width:100%;padding:7px}
+.minibtn.danger{color:var(--err)}
+.minibtn.danger:hover{border-color:var(--err);background:var(--err-bg)}
+
+/* ═══ FEED ═══ */
+.feed{flex:1;min-height:0;overflow-y:auto;padding:9px 11px;display:flex;flex-direction:column;gap:8px}
+.card{background:var(--bg-surface);border:1px solid var(--border-crisp);border-radius:11px;
+  padding:10px 12px;transition:border-color .15s,opacity .2s}
+.card:hover{border-color:var(--border-strong)}
+.card.is-starred{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-glow)}
+.card.is-contacted{opacity:.58}
+.card.is-contacted:hover{opacity:1}
+@keyframes cardPop{0%{transform:translateY(-6px) scale(.985);opacity:.4}100%{transform:none;opacity:1}}
+.card.new{animation:cardPop .45s cubic-bezier(.16,1,.3,1) forwards}
+.crow1{display:flex;align-items:flex-start;gap:9px}
+.cnum{font-size:11px;font-weight:800;color:var(--text-muted);flex-shrink:0;padding-top:2px}
+.cmain{flex:1;min-width:0}
+.cname{font-size:14.5px;font-weight:700;line-height:1.3;word-break:break-word}
+.cmeta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;
+  font-size:11.5px;color:var(--text-muted)}
+.cmeta .star{color:var(--accent);font-weight:800}
+.cacts{display:flex;gap:4px;flex-shrink:0}
+.abtn{width:27px;height:27px;border-radius:7px;background:var(--bg-elevated);
+  border:1px solid var(--border-crisp);color:var(--text-muted);
+  display:flex;align-items:center;justify-content:center;font-size:12.5px;line-height:1;transition:all .15s;padding:0}
+.abtn:hover{border-color:var(--accent);color:var(--accent)}
+.abtn.on{background:var(--accent-glow);border-color:var(--accent);color:var(--accent)}
+.abtn.done.on{background:var(--ok-bg);border-color:var(--ok-bd);color:var(--ok)}
+.abtn.del:hover{border-color:var(--err);color:var(--err);background:var(--err-bg)}
+.badges{display:flex;flex-wrap:wrap;gap:4px;margin-top:7px}
+.b{font-size:10px;font-weight:700;letter-spacing:.3px;padding:2.5px 7px;border-radius:5px;
+  border:1px solid transparent;white-space:nowrap}
+.b.src-google{background:var(--info-bg);color:var(--info);border-color:var(--info-bd)}
+.b.src-bing{background:var(--ok-bg);color:var(--ok);border-color:var(--ok-bd)}
+.b.src-osm{background:var(--violet-bg);color:var(--violet);border-color:var(--violet-bd)}
+.b.src-yelp{background:var(--err-bg);color:var(--err);border-color:var(--err-bd)}
+.b.buyer{background:var(--accent-glow);color:var(--accent);border-color:var(--accent)}
+.b.open{background:var(--ok-bg);color:var(--ok);border-color:var(--ok-bd)}
+.b.closed{background:var(--err-bg);color:var(--err);border-color:var(--err-bd)}
+.b.hours{background:var(--bg-elevated);color:var(--text-muted);border-color:var(--border-crisp)}
+.b.web,.b.email{background:var(--info-bg);color:var(--info);border-color:var(--info-bd)}
+.b.phone{background:var(--bg-elevated);color:var(--text-secondary);border-color:var(--border-crisp)}
+.b.verified{background:var(--ok-bg);color:var(--ok);border-color:var(--ok-bd)}
+.b.unverified{background:var(--warn-bg);color:var(--warn);border-color:var(--warn-bd)}
+.b.found{background:var(--violet-bg);color:var(--violet);border-color:var(--violet-bd)}
+.b.starred{background:var(--accent-glow);color:var(--accent);border-color:var(--accent)}
+.b.contacted{background:var(--ok-bg);color:var(--ok);border-color:var(--ok-bd)}
+.b.whatsapp{background:var(--wa-bg);color:var(--wa);border-color:var(--wa-bd)}
+.b.telegram{background:var(--info-bg);color:var(--info);border-color:var(--info-bd)}
+.b.e164{background:var(--violet-bg);color:var(--violet);border-color:var(--violet-bd)}
+.clines{margin-top:7px;display:flex;flex-direction:column;gap:4px}
+.cl{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-secondary);
+  min-width:0}
+.cl svg{width:13px;height:13px;flex-shrink:0;color:var(--text-muted)}
+.cl span,.cl a{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cl a{color:var(--info);text-decoration:none}
+.cl a:hover{text-decoration:underline}
+.cl.wide{flex-wrap:wrap;white-space:normal}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:12px;color:var(--text-muted);font-size:12.5px;line-height:1.6;text-align:center;padding:20px}
+.empty svg{width:38px;height:38px;opacity:.4}
+
+/* ═══ SIDE PANELS (hunter / saved / engine) ═══ */
+.pane{padding:11px;display:flex;flex-direction:column;gap:11px}
+.sect{background:var(--bg-surface);border:1px solid var(--border-crisp);border-radius:11px;padding:11px 12px}
+.hint{font-size:11px;color:var(--text-muted);line-height:1.55;margin-top:6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{padding:6px 11px;border-radius:7px;background:var(--bg-elevated);border:1px solid var(--border-crisp);
+  color:var(--text-secondary);font-size:11px;font-weight:700;transition:all .15s;cursor:pointer}
+.chip:hover{border-color:var(--border-strong)}
+.chip.on{background:var(--accent-glow);border-color:var(--accent);color:var(--accent)}
+.chip.own{display:inline-flex;align-items:center;gap:5px;padding-right:6px}
+.chipx{background:none;border:none;color:var(--text-muted);font-size:11.5px;padding:0 2px;line-height:1}
+.chipx:hover{color:var(--err)}
+.inp{width:100%;height:34px;border-radius:8px;padding:0 11px;background:var(--bg-elevated);
+  border:1px solid var(--border-crisp);color:var(--text-primary);font-size:12px;transition:border-color .15s}
+.inp:focus{border-color:var(--accent)}
+.inp::placeholder{color:var(--text-muted)}
+.inp+.inp,.inp+.minibtn{margin-top:6px}
+.listitem{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;
+  background:var(--bg-elevated);border:1px solid var(--border-crisp);transition:border-color .15s}
+.listitem:hover{border-color:var(--border-strong)}
+.litdot{width:7px;height:7px;border-radius:50%;background:var(--accent);flex-shrink:0}
+.listitem.trash .litdot{background:var(--err)}
+.litname{flex:1;min-width:0;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.litx{background:none;border:none;color:var(--text-muted);font-size:12.5px;padding:0 3px;flex-shrink:0}
+.litx:hover{color:var(--err)}
+.restore{padding:4px 10px;border-radius:6px;background:var(--ok-bg);border:1px solid var(--ok-bd);
+  color:var(--ok);font-size:10px;font-weight:800;flex-shrink:0}
+.restore:hover{background:var(--ok-bd)}
+.stack{display:flex;flex-direction:column;gap:6px}
+.plat{background:var(--bg-elevated);border:1px solid var(--border-crisp);border-radius:9px;padding:9px 10px}
+.plathead{display:flex;align-items:center;gap:7px;margin-bottom:7px}
+.platname{flex:1;font-size:12px;font-weight:700}
+.platsel{height:27px;border-radius:6px;padding:0 6px;background:var(--bg-surface);
+  border:1px solid var(--border-crisp);color:var(--text-secondary);font-size:10.5px;font-weight:700}
+.platsel.live{color:var(--ok);border-color:var(--ok-bd)}
+.platsel.signed{color:var(--warn);border-color:var(--warn-bd)}
+.plat .inp{height:30px;font-size:11px}
+.plat .inp+.inp{margin-top:5px}
+.note{font-size:11px;color:var(--text-muted);line-height:1.6;margin-top:6px}
+
+/* ═══ INSPECTOR ═══ */
+.inspector{position:absolute;top:0;right:0;bottom:0;width:300px;z-index:20;
+  background:var(--bg-rail);border-left:1px solid var(--border-strong);
+  display:flex;flex-direction:column;transform:translateX(100%);transition:transform .22s cubic-bezier(.16,1,.3,1);
+  box-shadow:-8px 0 24px rgba(0,0,0,.28)}
+.inspector.open{transform:none}
+.insphead{display:flex;align-items:center;gap:8px;padding:10px 12px;flex-shrink:0;
+  border-bottom:1px solid var(--border-crisp)}
+.inspttl{flex:1;min-width:0;font-size:12px;font-weight:800;letter-spacing:.4px;color:var(--text-muted)}
+.inspbody{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+.kv{display:grid;grid-template-columns:86px 1fr;gap:8px;font-size:12px;align-items:start}
+.kv dt{color:var(--text-muted);font-weight:700}
+.kv dd{color:var(--text-secondary);word-break:break-word;min-width:0}
+.kv dd a{color:var(--info);text-decoration:none}
+.kv dd a:hover{text-decoration:underline}
+.notearea{width:100%;height:72px;resize:none;border-radius:8px;padding:8px 10px;
+  background:var(--bg-elevated);border:1px solid var(--border-crisp);color:var(--text-primary);
+  font-size:12px;line-height:1.5;transition:border-color .15s}
+.notearea:focus{border-color:var(--accent)}
+
+/* ═══ ACTIVITY LOG ═══ */
+.logstrip{display:flex;align-items:center;gap:8px;padding:5px 11px;flex-shrink:0;
+  background:var(--bg-rail);border-top:1px solid var(--border-crisp);user-select:none;cursor:pointer}
+.logstrip:hover{background:var(--bg-surface)}
+.logstrip.has-err{background:var(--err-bg)}
+.logtag{font-size:9.5px;font-weight:800;letter-spacing:.6px;color:var(--text-muted);
+  background:var(--bg-elevated);border-radius:4px;padding:1.5px 6px;flex-shrink:0}
+.logcaret{font-size:9.5px;color:var(--text-muted);transition:transform .15s;display:inline-block;flex-shrink:0}
+.logcaret.open{transform:rotate(90deg)}
+.loglatest{flex:1;min-width:0;font-size:11px;color:var(--text-secondary);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.logstrip.has-err .loglatest{color:var(--err)}
+.logcount{font-size:10.5px;color:var(--text-muted);flex-shrink:0}
+.logbox{flex-shrink:0;height:106px;overflow-y:auto;padding:8px 11px;
+  background:var(--bg-popup);border-top:1px solid var(--border-crisp);
+  display:flex;flex-direction:column;gap:3px}
+.logline{font-size:10.5px;line-height:1.5;color:var(--text-muted);display:flex;gap:7px;align-items:flex-start}
+.logline .lt{flex-shrink:0;opacity:.75}
+.logline .lm{flex:1;word-break:break-word}
+.logline.err .lm{color:var(--err)}
+.logline.ok .lm{color:var(--ok)}
+
+/* ═══ BOTTOM BAR ═══ */
+.botbar{flex-shrink:0;display:flex;align-items:center;gap:6px;padding:8px 11px;
+  background:var(--bg-rail);border-top:1px solid var(--border-crisp);overflow:hidden}
+.enr{display:flex;align-items:center;gap:5px;font-size:11px;font-weight:700;
+  color:var(--text-secondary);user-select:none;white-space:nowrap;padding:5px 7px;border-radius:6px;
+  border:1px solid transparent;transition:all .15s;cursor:pointer;background:transparent}
+.enr:hover{background:var(--bg-surface)}
+.enr.on{background:var(--accent-glow);border-color:var(--accent);color:var(--accent)}
+.enrbtn{display:flex;align-items:center;gap:5px;padding:7px 12px;border-radius:8px;border:none;
+  background:var(--ok);color:#06240F;font-size:11.5px;font-weight:800;letter-spacing:.3px;
+  white-space:nowrap;transition:filter .15s}
+html[data-theme="light"] .enrbtn{color:#fff}
+.enrbtn:hover:not(:disabled){filter:brightness(1.08)}
+.enrbtn:disabled{background:var(--bg-elevated);color:var(--text-muted);cursor:not-allowed}
+.enrbtn.stop{background:var(--err);color:#fff}
+.eta{font-size:10.5px;color:var(--text-muted);white-space:nowrap}
+.eta b{color:var(--accent);font-weight:800}
+.outbtns{margin-left:auto;display:flex;gap:4px;flex-shrink:0}
+.obtn{padding:6px 9px;border-radius:7px;background:var(--bg-surface);border:1px solid var(--border-crisp);
+  color:var(--text-secondary);font-size:10.5px;font-weight:800;letter-spacing:.3px;
+  white-space:nowrap;transition:all .15s}
+.obtn:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+.obtn:disabled{opacity:.42;cursor:not-allowed}
+.obtn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.obtn.primary:hover:not(:disabled){background:var(--accent-hover);color:var(--accent-ink)}
+.obtn.primary:disabled{background:var(--bg-elevated);color:var(--text-muted);border-color:var(--border-crisp)}
+
+/* ═══ TOAST ═══ */
+.toast{position:absolute;left:50%;bottom:14px;transform:translate(-50%,16px);z-index:40;
+  padding:8px 16px;border-radius:9px;background:var(--bg-elevated);
+  border:1px solid var(--border-strong);color:var(--text-primary);
+  font-size:12px;font-weight:700;opacity:0;pointer-events:none;transition:all .2s;white-space:nowrap;
+  box-shadow:0 6px 20px rgba(0,0,0,.3)}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+</style>
+</head>
+<body>
+<div id="app">
+
+  <!-- ═══ HEADER ═══ -->
+  <div class="hdr">
+    <button class="logo" id="logo-btn" title="Open Google Maps for the first keyword" aria-label="Open Google Maps">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#0B101B" stroke-width="2.4" stroke-linecap="round">
+        <circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3"/>
+      </svg>
+    </button>
+    <div class="brand">LEADS SNIPER</div>
+    <span class="pill" id="ver-pill">v5.1.0</span>
+    <span class="pill ok" id="idb-pill">IDB</span>
+
+    <div class="hdr-right">
+      <div class="runbox">
+        <div class="ringwrap">
+          <svg width="24" height="24" viewBox="0 0 24 24">
+            <circle class="ring-bg" cx="12" cy="12" r="10"/>
+            <circle class="ring-fg" id="ring-fg" cx="12" cy="12" r="10"/>
+          </svg>
+          <div class="ring-ctr" id="found-num">0</div>
+        </div>
+        <div class="jobtxt ctr-lbl" id="job-label">READY</div>
+        <div class="sep"></div>
+        <div class="timer mono" id="duration-val">0:00</div>
+      </div>
+      <button class="iconbtn themebtn" id="theme-btn" title="Switch between dark and light">
+        <svg id="theme-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+        </svg>
+        <span id="theme-label">Light</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ═══ BODY ═══ -->
+  <div class="body">
+
+    <!-- RAIL -->
+    <div class="rail">
+      <button class="railbtn on" id="tab-kw" title="Lead feed">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+        Feed
+      </button>
+      <button class="railbtn" id="tab-buy" title="Buyer Hunter">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h18l-1.6 11.2A2 2 0 0 1 17.4 20H6.6a2 2 0 0 1-2-1.8L3 7Z"/><path d="M8.5 7V5.5a3.5 3.5 0 0 1 7 0V7"/></svg>
+        Hunter
+      </button>
+      <button class="railbtn" id="tab-sv" title="Saved searches and trash">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M9 6V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6M6.5 6l1 13a2 2 0 0 0 2 1.9h5a2 2 0 0 0 2-1.9l1-13"/></svg>
+        Saved
+        <span class="railbadge zero" id="rail-trash-badge">0</span>
+      </button>
+      <button class="railbtn" id="tab-set" title="Engine settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>
+        Engine
+      </button>
+      <div class="rail-sp"></div>
+      <button class="railbtn" id="clear-btn" title="Clear all leads, trash is kept">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5 5 19M7.5 5h9a2 2 0 0 1 2 2v2H5.5V7a2 2 0 0 1 2-2Z"/></svg>
+        Clear
+      </button>
+    </div>
+
+    <!-- CONTENT -->
+    <div class="content">
+
+      <!-- ══ FEED VIEW ══ -->
+      <div class="view" id="panel-kw">
+
+        <div class="missionbar">
+          <button class="mtoggle" id="mission-toggle">
+            <span class="mcaret open" id="mission-caret">▾</span> Mission Setup
+          </button>
+          <div class="msummary" id="mission-summary">No keywords yet</div>
+          <button class="chkpill" id="append-toggle" title="Keep the previous run's leads and merge into them">
+            <span class="chkbox" id="sw-append"></span> Append
+          </button>
+          <button class="runbtn" id="start-btn">
+            <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+            <span id="start-label">Start Sniping</span>
+          </button>
+        </div>
+
+        <div class="missionbody" id="mission-body">
+          <div>
+            <div class="lbl">MULTI-KEYWORD QUEUE (1 PER LINE)
+              <button class="linkbtn" id="save-kw-btn">Save queue</button>
+            </div>
+            <textarea class="kw" id="kw-input" placeholder="bin store in Lahore&#10;liquidation warehouse in Dubai&#10;pallet liquidator in Karachi"></textarea>
+            <div class="hint">Format "keyword in city". OpenStreetMap and Yelp require the city part.</div>
+          </div>
+          <div>
+            <div class="lbl">SOURCES (ORDER 1 → 4)</div>
+            <div class="srcgrid">
+              <button class="srcchip on" id="src-google" data-src="google">1. Google <span class="tick">✓</span></button>
+              <button class="srcchip" id="src-bing" data-src="bing">2. Bing <span class="tick">✓</span></button>
+              <button class="srcchip" id="src-osm" data-src="osm">3. OSM <span class="tick">✓</span></button>
+              <button class="srcchip" id="src-yelp" data-src="yelp">4. Yelp <span class="tick">✓</span></button>
+            </div>
+            <div class="lbl" style="margin-top:9px">SCROLL SPEED</div>
+            <div class="segrow">
+              <button id="spd-slow">Relaxed</button>
+              <button id="spd-fast" class="on">1200ms</button>
+              <button id="spd-ultra">Turbo</button>
+            </div>
+            <button class="chkpill" id="extract-toggle" style="width:100%;margin-top:9px;justify-content:center">
+              <span class="chkbox" id="sw-extract">✓</span> Contact links in cards &amp; export
+            </button>
+            <div class="dupes">Dupes skipped: <b id="skip-val">0</b></div>
+          </div>
+        </div>
+
+        <div class="fbar">
+          <input class="srch" type="text" id="feed-search" placeholder="Search name, address, phone, email, site, keyword…">
+          <div class="statchip acc"><b id="showing-stat">0</b>/<b id="total-stat">0</b></div>
+          <div class="statchip">Site <b id="web-stat">0</b></div>
+          <div class="statchip">Tel <b id="phone-stat">0</b></div>
+          <div class="statchip">Eml <b id="email-stat">0</b></div>
+        </div>
+
+        <div class="fbar">
+          <div class="segrow" id="seg-web" style="flex:0 0 auto">
+            <button data-web="all" class="on">All</button>
+            <button data-web="has">Has Site</button>
+            <button data-web="no">No Site</button>
+          </div>
+          <div class="segrow" id="seg-status" style="flex:0 0 auto">
+            <button data-st="all" class="on">Any</button>
+            <button data-st="star">Starred</button>
+            <button data-st="new">New</button>
+          </div>
+          <select class="sel" id="flt-type" title="Filter by buyer type"><option value="all">Buyer: All</option></select>
+          <select class="sel" id="feed-sort" title="Sort the feed">
+            <option value="found">Sort: Found</option>
+            <option value="reviews">Sort: Reviews</option>
+            <option value="rating">Sort: Rating</option>
+            <option value="name">Sort: Name</option>
+          </select>
+          <div style="flex:1"></div>
+          <div class="sect hidden" id="resume-sec" style="padding:0;border:none;background:none">
+            <button class="minibtn" id="resume-btn">RESUME RUN</button>
+          </div>
+        </div>
+
+        <div class="blockbar" id="block-bar">
+          <div class="bt" id="block-text"></div>
+          <button class="minibtn" id="block-resume">RESUME</button>
+          <button class="minibtn" id="block-dismiss">DISMISS</button>
+        </div>
+
+        <div class="feed" id="feed"></div>
+      </div>
+
+      <!-- ══ HUNTER VIEW ══ -->
+      <div class="view scroll hidden" id="panel-buy">
+        <div class="pane">
+          <div class="sect">
+            <div class="lbl">BUYER TYPES</div>
+            <div class="chips" id="buy-types"></div>
+          </div>
+          <div class="sect">
+            <div class="lbl">US REGION PRESETS</div>
+            <div class="chips" id="buy-regions"></div>
+            <div class="hint">Presets cover California, New York and New Jersey only. For anywhere else, use your own regions or the custom cities box.</div>
+          </div>
+          <div class="sect">
+            <div class="lbl">YOUR OWN REGIONS</div>
+            <div class="chips" id="buy-custom-regions"></div>
+            <input class="inp" type="text" id="newregion-name" placeholder="Region name, e.g. Punjab PK" style="margin-top:7px">
+            <input class="inp" type="text" id="newregion-cities" placeholder="Lahore, Faisalabad, Gujranwala, Sialkot">
+            <button class="minibtn wide" id="newregion-add">ADD REGION</button>
+            <div class="hint">Saved regions sit beside the US presets and behave identically. Click to select, use the small x to delete.</div>
+          </div>
+          <div class="sect">
+            <div class="lbl">CUSTOM CITIES (ANY COUNTRY, COMMA SEPARATED)</div>
+            <input class="inp" type="text" id="buy-custom" placeholder="Dallas TX, Lahore, Dubai, Manchester UK">
+          </div>
+          <div class="sect">
+            <div class="lbl">QUEUE</div>
+            <div class="statchip acc" style="display:inline-flex" id="buy-count">0 SEARCHES</div>
+            <button class="minibtn wide" id="build-queue-btn" style="margin-top:8px">BUILD QUEUE INTO KEYWORDS</button>
+            <div class="hint">Fills the keyword queue with "type in city" lines. Review them, pick sources, then Start Sniping. Run Enrich afterwards for emails and channels.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ══ SAVED VIEW ══ -->
+      <div class="view scroll hidden" id="panel-sv">
+        <div class="pane">
+          <div class="sect">
+            <div class="lbl">SAVED SEARCHES</div>
+            <div class="stack" id="saved-list"></div>
+          </div>
+          <div class="sect">
+            <div class="lbl">DELETED LEADS <span class="statchip" id="trash-count">0</span></div>
+            <div class="hint" style="margin:0 0 8px">Deleting a lead moves it here rather than destroying it. The last 200 are kept.</div>
+            <div class="stack" id="trash-list"></div>
+            <button class="minibtn wide danger" id="trash-clear-btn" style="margin-top:8px">EMPTY TRASH PERMANENTLY</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ══ ENGINE VIEW ══ -->
+      <div class="view scroll hidden" id="panel-set">
+        <div class="pane">
+          <div class="sect">
+            <div class="lbl">DEFAULT MARKET</div>
+            <select class="inp" id="default-country"></select>
+            <div class="note">Used only when an address names no country. Numbers written locally, such as 0300-1234567, need a country before they can become +92 300 1234567. Leave unset and local numbers are left alone rather than guessed.</div>
+          </div>
+          <div class="sect">
+            <div class="lbl">YELP FUSION API KEY</div>
+            <input class="inp" type="password" id="yelp-key-input" placeholder="Paste your Yelp API key">
+            <button class="minibtn wide" id="yelp-key-save">SAVE KEY</button>
+            <div class="note">Free key from yelp.com/developers. Enables the Yelp source. Stored in this browser's local extension storage only. Yelp has little coverage outside the US, Canada, UK and Western Europe.</div>
+          </div>
+          <div class="sect">
+            <div class="lbl">SELECTOR CONFIG URL (OPTIONAL)</div>
+            <input class="inp" type="text" id="selector-url-input" placeholder="https://yourhost/leadsniper-selectors.json">
+            <button class="minibtn wide" id="selector-url-save">SAVE URL</button>
+            <div class="note">Google and Bing change their markup without warning, which is the most common way scraping breaks. Point this at a hosted JSON file and selectors can be fixed without installing a new version. Data only, never code. Cached for six hours. Blank uses the bundled defaults.</div>
+          </div>
+          <div class="sect">
+            <div class="lbl">STORAGE</div>
+            <div class="note" id="storage-note">Checking…</div>
+          </div>
+          <div class="sect">
+            <div class="lbl">PLATFORM ACCOUNTS</div>
+            <div class="stack" id="plat-list"></div>
+            <div class="note">Your auction platform accounts, saved locally. Changes save automatically.</div>
+          </div>
+          <div class="sect">
+            <div class="lbl">HOW ENRICHMENT WORKS</div>
+            <div class="note">Emails come from each lead's own website: homepage, then real contact links matched in ten languages, then a short list of common paths, capped at five pages per lead. Obfuscated forms such as "sales [at] firm [dot] com" and "info [at] firma [punkt] de" are decoded. The winning address has its domain checked for a mail server over Cloudflare DNS. Social channels are read from the site itself first and only searched for when the site lists none. Leads with no website get one looked up through Bing. No platform is ever logged into or scraped.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ══ INSPECTOR ══ -->
+      <div class="inspector" id="inspector">
+        <div class="insphead">
+          <div class="inspttl">LEAD DETAIL</div>
+          <button class="iconbtn" id="inspector-close" title="Close" style="width:24px;height:24px">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="inspbody" id="inspector-body"></div>
+      </div>
+
+      <div class="toast" id="toast"></div>
+    </div>
+  </div>
+
+  <!-- ═══ ACTIVITY LOG ═══ -->
+  <div class="logstrip" id="log-strip" title="Click to open the full activity log">
+    <span class="logcaret" id="log-caret">▸</span>
+    <span class="logtag">LOG</span>
+    <div class="loglatest" id="log-latest">Source notes and errors appear here</div>
+    <span class="logcount" id="log-count"></span>
+  </div>
+  <div class="logbox hidden" id="log-box"></div>
+
+  <!-- ═══ BOTTOM BAR ═══ -->
+  <div class="botbar">
+    <button class="enr on" id="en-emails" data-ch="emails"><span class="chkbox">✓</span>Emails+MX</button>
+    <button class="enr" id="en-li" data-ch="linkedin"><span class="chkbox"></span>LI</button>
+    <button class="enr" id="en-fb" data-ch="facebook"><span class="chkbox"></span>FB</button>
+    <button class="enr" id="en-ig" data-ch="instagram"><span class="chkbox"></span>IG</button>
+    <button class="enr" id="en-wa" data-ch="whatsapp"><span class="chkbox"></span>WA</button>
+    <button class="enrbtn" id="enrich-btn" disabled>
+      <span id="enrich-label">Enrich Visible</span>
+      <span class="eta" id="enrich-eta" style="color:inherit"></span>
+    </button>
+    <span class="eta" id="enrich-progress"></span>
+    <div class="outbtns">
+      <button class="obtn" id="copy-phones-btn" title="Copy visible phone numbers">PHONES</button>
+      <button class="obtn" id="copy-emails-btn" title="Copy visible emails">EMAILS</button>
+      <button class="obtn" id="copy-sites-btn" title="Copy visible websites">SITES</button>
+      <button class="obtn" id="copy-wa-btn" title="Copy visible WhatsApp numbers">WA</button>
+      <button class="obtn" id="export-json-btn" disabled>JSON</button>
+      <button class="obtn primary" id="export-csv-btn" disabled>CSV</button>
+    </div>
+  </div>
+</div>
+
+<script src="lsdb.js"></script>
+<script src="i18n.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,130 @@
+LEADS SNIPER v5.1.0 - AUDIT FIXES AND THE READABILITY PASS
+Base: v5.0.0. 25 December 2026.
+
+ENGINE FIXES (bugs found in a full-code audit)
+  - background: openSourceTab could wait forever for a tab 'complete' event
+    that never fires (hung page, closed tab, event raced past the listener).
+    It now carries a settled flag and a 25s failsafe, so the keyword queue
+    can no longer stall on one bad tab load.
+  - background: closing the Google/Bing scrape tab mid-run used to stall the
+    run silently. A tabs.onRemoved handler now advances to the next job and
+    says so in the activity log.
+  - background: a message arriving while boot() was still reading leads out
+    of IndexedDB (right after a worker restart) was handled against the empty
+    in-memory state and could overwrite stored leads with nothing. Every
+    message now waits for hydration to finish first.
+  - content scripts (both): a stale scraping=true flag after a soft
+    navigation made START_SCRAPING bail out and stall the queue; they now
+    restart cleanly. All chrome.runtime.sendMessage calls are wrapped so an
+    orphaned script (after an extension reload) cannot throw mid-timer.
+  - popup: CSV export neutralises leading = + - @ characters again, so a
+    scraped business name like "=cmd|..." opens as text in Excel, not as a
+    formula. (Regression: the 4.x guard was lost in the 5.0 rebuild.)
+  - popup: the RESUME RUN button could never actually appear - it was hidden
+    by a CSS class with !important that the JS never removed. Fixed; the
+    checkpoint hint now also lands in the activity log.
+  - popup: the run timer survives the popup being closed and reopened
+    (start time is persisted) instead of restarting at 0:00.
+  - popup: Save queue now saves the whole multi-line queue, as its label
+    says, not just the first line.
+  - popup: Clear asks for a second press before destroying leads, because
+    cleared leads do not pass through the trash.
+  - popup: generated links open with rel="noopener noreferrer".
+  - manifest: dropped the unused "downloads" and "activeTab" permissions.
+
+UI/UX - THE READABILITY PASS
+  - the whole type scale was 8-11px; body text is now 12-13px, card names
+    14.5px, labels 10px minimum. Inputs, chips, buttons and badges grew to
+    match (inputs 32-34px tall, action buttons 27px).
+  - the toast is finally wired up: copy, export, save and clear-confirm all
+    give feedback; it also gained a shadow so it reads above the content.
+  - the theme button icon now swaps sun/moon with the theme.
+  - hardcoded 9px grey hints replaced by a themed .mutetext style that
+    follows light/dark mode.
+
+────────────────────────────────────────────────────────────────────────────
+
+LEADS SNIPER v5.0.0 - THE INTERFACE REBUILD
+Base: v4.10.0. Built from your Option B mockup. 09 December 2026.
+
+WHY THIS IS A MAJOR VERSION
+The engine is untouched. background.js, lsdb.js, i18n.js and both content
+scripts are byte-identical to v4.10.0, and all three earlier regression suites
+still pass against this build. What changed is the entire interface.
+
+────────────────────────────────────────────────────────────────────────────
+WHAT I DID WITH YOUR MOCKUPS
+────────────────────────────────────────────────────────────────────────────
+Neither could run as extension code. Both loaded Tailwind from
+cdn.tailwindcss.com, icons from unpkg.com and fonts from fonts.googleapis.com,
+and between them carried 109 inline onclick and onchange handlers. An MV3
+extension page runs under script-src 'self', so every one of those is blocked
+outright. They were design references, and that is how I treated them.
+
+Everything is now local:
+  - Tailwind replaced by hand written CSS using your exact token values
+  - Lucide replaced by inline SVG icons
+  - Inter / Plus Jakarta / JetBrains Mono replaced by the platform UI stack,
+    because bundling three webfonts costs ~400 KB for a popup
+  - all 109 inline handlers replaced by addEventListener and delegation
+
+Your palette is used verbatim: #090D16, #0C111E, #111827, #161F33, #1E293B,
+#334155, #F8FAFC, #CBD5E1, #64748B, accent #F59E0B dark / #2563EB light, and
+the full light mode set.
+
+OPTION B CHOSEN AS THE BASE, because:
+  - the icon rail costs 66px where my four text tabs cost a full row
+  - collapsible Mission Setup returns 150px to the feed once a run starts,
+    and the feed is where you spend your time
+  - numbered source chips communicate the fixed 1-4 execution order, which my
+    build never showed at all
+  - wide horizontal cards use the 780px properly
+
+TWO THINGS KEPT FROM OPTION A:
+  - Mission Setup is expanded by default on a fresh session, and only
+    auto-collapses when a run starts
+  - the Selector Config URL, which Option B dropped. That is the control that
+    keeps scraping alive when Google changes its markup
+
+────────────────────────────────────────────────────────────────────────────
+NEW IN THE INTERFACE
+────────────────────────────────────────────────────────────────────────────
+  - Icon rail: Feed, Hunter, Saved (with live trash badge), Engine, Clear
+  - Collapsible Mission Setup with a live summary pill reading
+    "3 keywords x 3 sources = 9 jobs · 1200ms Balanced"
+  - Lead inspector: click any card for a detail panel with every field,
+    channel source attribution (SITE vs search), and free text notes that
+    persist per lead
+  - Light and dark themes, switchable from the header, persisted
+  - Toast notifications
+  - Cards redesigned: badges on one row, contact lines beneath, actions right
+  - Enrich channels are now toggle buttons rather than checkboxes
+
+────────────────────────────────────────────────────────────────────────────
+GAPS IN THE MOCKUPS THAT I FILLED
+────────────────────────────────────────────────────────────────────────────
+Both designs were drawn against v4.9.0, so the whole localisation layer was
+missing. Added to the UI: WhatsApp enrich channel, WhatsApp badge, WhatsApp
+row and WhatsApp copy button; phone E.164 badge; Default Market setting; user
+defined regions; Telegram, YouTube and TikTok. The mockups' CSV button also
+said 21 columns; it is 23.
+
+────────────────────────────────────────────────────────────────────────────
+VERIFIED
+────────────────────────────────────────────────────────────────────────────
+  - new 60 assertion UI suite: CSP cleanliness, id cross reference, dead
+    reference sweep, Option B structure, Option A carry-overs, v4.10.0
+    feature coverage, theme tokens, inspector and notes
+  - all three earlier suites still pass unchanged against this build
+  - rendered at 780x600 with Urdu, Arabic and Pakistani data in both themes:
+    zero console errors, zero page errors, no toolbar clipping
+  - interactive pass: mission collapse, theme switch, inspector open and note
+    entry, block banner, trash restore, region creation, channel toggles
+  - one defect caught in the render pass and fixed: the off-canvas inspector
+    was expanding the document to 1080px, giving the popup a horizontal
+    scrollbar. The content area is now clipped.
+
+INSTALL
+  1. chrome://extensions, Developer mode on
+  2. Unzip, Load unpacked, select the folder
+  3. Engine tab, set Default Market to Pakistan before the first enrich run
