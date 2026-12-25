@@ -53,6 +53,17 @@ function sendBg(msg) {
   });
 }
 
+function fmtWhen(ts) {
+  const d = new Date(ts);
+  return (d.toDateString() === new Date().toDateString() ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + ' ') + fmtTime(ts);
+}
+
+function copyText(text, done) {
+  return navigator.clipboard.writeText(text).then(() => toast(done), () => toast('Could not copy. Click inside EduPulse and try again.'));
+}
+
+const NO_ANSWER = 'EduPulse did not answer. Close and reopen this window, then try again.';
+
 function fmtTime(ts) {
   const d = new Date(ts);
   const p = n => String(n).padStart(2, '0');
@@ -178,7 +189,7 @@ const SCAN_ERRORS = {
 };
 
 async function scanActive(own) {
-  if (!currentPlan && $('prompt-box').value.trim()) await compileNow();
+  await syncPlan();
   const res = await sendBg({ type: 'EDU_SCAN_ACTIVE', plan: currentPlan, own: !!own });
   toast(res && res.ok ? 'Scanning the current tab…' : SCAN_ERRORS[res && res.error] || 'Cannot scan this tab');
 }
@@ -200,7 +211,7 @@ const CHIP_GROUPS = [
   ['audience', 'Who you want to reach', 'AUDIENCES'],
   ['boards', 'Boards', 'BOARDS'], ['subjects', 'Subjects', 'SUBJECTS'], ['codes', 'Syllabus codes', null],
   ['formats', 'Formats', 'FORMATS'], ['regions', 'Regions', 'REGIONS'],
-  ['touchpoints', 'Required touchpoints', 'TOUCHPOINTS'], ['exclusions', 'Exclusions', null]
+  ['touchpoints', 'Preferred contact types', 'TOUCHPOINTS'], ['exclusions', 'Exclusions', null]
 ];
 
 function chipLabel(groupKey, dictName, id) {
@@ -235,8 +246,7 @@ function renderChips() {
       x.addEventListener('click', () => {
         currentPlan[key] = currentPlan[key].filter(v => v !== id);
         currentPlan.planHash = EduPlanner.hashPlan(currentPlan);
-        renderChips();
-        updatePlanBadge();
+        planEdited();
       });
       c.appendChild(txt);
       c.appendChild(x);
@@ -250,10 +260,10 @@ function renderChips() {
       if (e.key !== 'Enter') return;
       const v = add.value.trim().toLowerCase();
       if (!v) return;
-      if (!currentPlan[key].includes(v)) currentPlan[key].push(v);
+      const id = dictName ? EduPlanner.resolveId(EduPlanner[dictName], v) : v;
+      if (!currentPlan[key].includes(id)) currentPlan[key].push(id);
       currentPlan.planHash = EduPlanner.hashPlan(currentPlan);
-      renderChips();
-      updatePlanBadge();
+      planEdited();
     });
     chips.appendChild(add);
     g.appendChild(chips);
@@ -272,9 +282,24 @@ function renderChips() {
   inp.addEventListener('change', () => {
     const n = parseInt(inp.value, 10);
     if (n >= 1) currentPlan.targetCount = Math.min(2000, n);
+    inp.value = currentPlan.targetCount;
+    saveDraft();
   });
   tg.appendChild(inp);
   wrap.appendChild(tg);
+}
+
+function planEdited() {
+  renderChips();
+  updatePlanBadge();
+  saveDraft();
+}
+
+// The plan must always match what is typed. If the prompt changed since the
+// last compile, compile it again; otherwise keep the user's chip edits.
+async function syncPlan() {
+  const prompt = $('prompt-box').value.trim();
+  if (prompt && (!currentPlan || currentPlan.raw !== prompt)) await compileNow();
 }
 
 function updatePlanBadge() {
@@ -310,16 +335,21 @@ async function compileNow() {
   } else {
     $('byok-note').textContent = 'Local rule-based compiler · no API key needed';
   }
-  renderChips();
-  updatePlanBadge();
+  planEdited();
   toast('Run Plan compiled — review the chips');
 }
 
+const START_ERRORS = {
+  'empty-queue': 'No scannable pages in the selected sources',
+  'already-running': 'A run is already in progress',
+  'daily-cap': 'You reached your daily limit. It resets at midnight, or raise it in Settings.',
+  'no-plan': 'Describe what you are looking for first',
+  'no-checkpoint': 'There is no unfinished run to resume'
+};
+
 async function startRun() {
-  if (!currentPlan) {
-    if ($('prompt-box').value.trim()) await compileNow();
-    if (!currentPlan) { switchView('plan'); toast('Compile a Run Plan first'); return; }
-  }
+  await syncPlan();
+  if (!currentPlan) { switchView('plan'); toast('Describe what you are looking for first'); return; }
   const sources = {
     discover: $('src-discover').checked,
     activeTab: $('src-active').checked,
@@ -336,9 +366,7 @@ async function startRun() {
     toast('Run started · ' + res.queueSize + ' item(s) queued');
     switchView('logs');
   } else {
-    toast(res && res.error === 'empty-queue' ? 'No scannable pages in the selected sources'
-      : res && res.error === 'already-running' ? 'A run is already in progress'
-      : 'Could not start the run');
+    toast(!res ? NO_ANSWER : START_ERRORS[res.error] || 'Could not start the run');
   }
 }
 
@@ -363,13 +391,13 @@ function updateStateUI() {
     ? (bgState.paused ? 'Paused at ' : 'Scanning ') + (bgState.queueIndex + 1) + '/' + bgState.queueTotal
     : 'Queue idle';
   $('tel-cpdot').className = 'dot' + (checkpointAt ? ' on' : '');
-  $('tel-cp').textContent = checkpointAt ? 'Checkpoint ' + fmtTime(checkpointAt) : 'No checkpoint';
+  $('tel-cp').textContent = checkpointAt ? 'Checkpoint ' + fmtWhen(checkpointAt) : 'No checkpoint';
   $('cp-pill').classList.toggle('on', !!resumable);
   // Logs header
   $('log-queue').textContent = bgState.running
     ? (bgState.paused ? 'paused' : 'item ' + (bgState.queueIndex + 1) + ' of ' + bgState.queueTotal)
     : 'idle';
-  $('log-cp').textContent = checkpointAt ? fmtTime(checkpointAt) : 'none';
+  $('log-cp').textContent = checkpointAt ? fmtWhen(checkpointAt) : 'none';
   const bo = Object.entries(bgState.backoffs || {});
   $('log-backoff').textContent = bo.length
     ? bo.map(([d, until]) => d + ' ' + Math.max(0, Math.ceil((until - Date.now()) / 1000)) + 's').join(', ')
@@ -386,10 +414,11 @@ function renderFilterPills() {
     const el = $(containerId);
     el.innerHTML = '';
     const values = distinct(field);
+    if (filters[field] && !values.includes(filters[field])) filters[field] = '';   // its last lead is gone
     const all = document.createElement('button');
     all.className = 'fpill' + (filters[field === 'board' ? 'board' : 'format'] === '' ? ' on' : '');
     all.textContent = field === 'board' ? 'All boards' : 'All formats';
-    all.addEventListener('click', () => { filters[field] = ''; renderFilterPills(); renderLeads(); });
+    all.addEventListener('click', () => { filters[field] = ''; renderFilterPills(); filtersChanged(); });
     el.appendChild(all);
     values.forEach(v => {
       const b = document.createElement('button');
@@ -398,7 +427,7 @@ function renderFilterPills() {
       b.addEventListener('click', () => {
         filters[field] = filters[field] === v ? '' : v;
         renderFilterPills();
-        renderLeads();
+        filtersChanged();
       });
       el.appendChild(b);
     });
@@ -413,7 +442,7 @@ function visibleLeads() {
     if (filters.type && (l.leadType === 'request' ? 'request' : 'page') !== filters.type) return false;
     if (filters.board && l.board !== filters.board) return false;
     if (filters.format && l.format !== filters.format) return false;
-    if (filters.stage && l.stage !== filters.stage) return false;
+    if (filters.stage && (l.stage || 'new') !== filters.stage) return false;
     if (q) {
       const hay = [l.name, l.board, l.subject, l.region, l.email, l.phone, l.whatsapp, l.social, l.domain, l.snippet]
         .join(' ').toLowerCase();
@@ -434,8 +463,18 @@ function contactSummary(l) {
   return bits;
 }
 
+const PAGE_SIZE = 150;
+let shown = PAGE_SIZE;
+
+function filtersChanged() {
+  shown = PAGE_SIZE;
+  renderLeads();
+  $('leadlist').scrollTop = 0;
+}
+
 function renderLeads() {
   const list = $('leadlist');
+  const scroll = list.scrollTop;
   list.innerHTML = '';
   const vis = visibleLeads();
   if (!vis.length) {
@@ -447,7 +486,7 @@ function renderLeads() {
     list.appendChild(e);
     return;
   }
-  vis.forEach(l => {
+  vis.slice(0, shown).forEach(l => {
     const card = document.createElement('div');
     card.className = 'leadcard' + (l.key === selectedKey ? ' sel' : '');
     card.setAttribute('dir', 'auto');
@@ -484,7 +523,7 @@ function renderLeads() {
     addB('board', l.board && EduPlanner.labelOf(EduPlanner.BOARDS, l.board));
     addB('fmt', l.format && EduPlanner.labelOf(EduPlanner.FORMATS, l.format));
     const reg = regionInfo(l.region);
-    addB('tz', reg ? reg.label + ' · ' + reg.tz + (reg.currency !== '—' ? ' · ' + reg.currency : '') : '');
+    addB('tz', reg ? reg.label + ' · ' + reg.tz + (reg.currency !== '—' ? ' · ' + reg.currency : '') : l.region);
     addB('src', l.sourceTag, 'Where this contact came from — never inferred');
     if (l.signals && l.signals.urgency && l.signals.urgency.includes('exam-window')) addB('urgent', 'exam window');
     card.appendChild(badges);
@@ -518,8 +557,7 @@ function renderLeads() {
     });
     stage.addEventListener('click', e => e.stopPropagation());
     stage.addEventListener('change', () => {
-      l.stage = stage.value;
-      sendBg({ type: 'EDU_LEAD_UPDATE', key: l.key, patch: { stage: stage.value } });
+      patchLead(l, { stage: stage.value });
     });
     const fup = document.createElement('input');
     fup.type = 'date';
@@ -528,8 +566,7 @@ function renderLeads() {
     fup.title = 'Follow-up date';
     fup.addEventListener('click', e => e.stopPropagation());
     fup.addEventListener('change', () => {
-      l.followUpAt = fup.value;
-      sendBg({ type: 'EDU_LEAD_UPDATE', key: l.key, patch: { followUpAt: fup.value } });
+      patchLead(l, { followUpAt: fup.value });
     });
     const acts = document.createElement('div');
     acts.className = 'lc-acts';
@@ -551,7 +588,7 @@ function renderLeads() {
     copyBtn.addEventListener('click', e => {
       e.stopPropagation();
       const v = l.email || l.whatsapp || l.phone || l.social || l.url;
-      navigator.clipboard.writeText(v).then(() => toast('Copied ' + v));
+      copyText(v, 'Copied ' + v);
     });
     acts.appendChild(copyBtn);
 
@@ -574,9 +611,11 @@ function renderLeads() {
     delBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>';
     delBtn.addEventListener('click', async e => {
       e.stopPropagation();
-      await sendBg({ type: 'EDU_LEAD_TRASH', key: l.key });
+      const res = await sendBg({ type: 'EDU_LEAD_TRASH', key: l.key });
+      if (!res || !res.ok) { toast(NO_ANSWER); return; }
       leads = leads.filter(x => x.key !== l.key);
-      if (selectedKey === l.key) selectedKey = null;
+      if (selectedKey === l.key) { selectedKey = null; fillPitch(); }
+      renderFilterPills();
       renderLeads();
       toast('Moved to Trash (restore any time)');
     });
@@ -594,6 +633,39 @@ function renderLeads() {
     });
     list.appendChild(card);
   });
+  if (vis.length > shown) {
+    const more = document.createElement('button');
+    more.className = 'btn ghost';
+    more.id = 'show-more';
+    more.textContent = 'Show more (' + (vis.length - shown) + ' left)';
+    more.addEventListener('click', () => { shown += PAGE_SIZE; renderLeads(); });
+    list.appendChild(more);
+  }
+  list.scrollTop = scroll;
+}
+
+async function patchLead(l, patch) {
+  const before = {};
+  Object.keys(patch).forEach(k => { before[k] = l[k]; l[k] = patch[k]; });
+  const res = await sendBg({ type: 'EDU_LEAD_UPDATE', key: l.key, patch });
+  if (res && res.ok) return;
+  Object.assign(l, before);
+  renderLeads();
+  toast(res ? 'That lead is no longer in the list' : NO_ANSWER);
+}
+
+// New leads arrive while the user is working. Wait until they are not using a
+// menu or date picker, so nothing closes or jumps under the cursor.
+let refreshTimer = null;
+function refreshLeadsSoon() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(async () => {
+    const a = document.activeElement;
+    if (a && $('leadlist').contains(a) && /^(?:SELECT|INPUT)$/.test(a.tagName)) { refreshLeadsSoon(); return; }
+    leads = await EduDB.getAll('leads').catch(() => leads);
+    if ($('view-leads').classList.contains('active')) { renderFilterPills(); renderLeads(); }
+    if ($('view-signals').classList.contains('active')) renderSignals();
+  }, 400);
 }
 
 // ── Pitch panel ──────────────────────────────────────────────────────────────
@@ -613,18 +685,24 @@ function renderTplPills() {
   });
 }
 
+// Completes the sentence "I saw …".
 function hookFor(l) {
   const s = (l && l.signals) || {};
-  if (l && l.inquiry) return 'your question on our page';
-  if (l && l.leadType === 'request') return 'your post looking for help with ' + (l.subject ? EduPlanner.labelOf(EduPlanner.SUBJECTS, l.subject) : 'tutoring');
-  if ((s.urgency || []).includes('exam-window')) return 'the exam session is coming up';
-  if ((s.gaps || []).includes('past-papers')) return 'you were looking for past papers';
-  if ((s.gaps || []).includes('notes')) return 'you were looking for good notes';
-  if ((s.gaps || []).includes('video-course')) return 'you were after a recorded course';
-  if (s.demand) return 'you posted that you are looking for a tutor';
-  if ((s.codes || []).length) return 'you mentioned syllabus ' + s.codes[0];
-  return 'your page mentions ' + ((l && (l.subject || l.board)) ? EduPlanner.labelOf(EduPlanner.SUBJECTS, l.subject || '') || EduPlanner.labelOf(EduPlanner.BOARDS, l.board) : 'this subject');
+  const topic = l && ((l.subject && EduPlanner.labelOf(EduPlanner.SUBJECTS, l.subject)) || (l.board && EduPlanner.labelOf(EduPlanner.BOARDS, l.board)));
+  if (!l) return 'your post';
+  if (l.inquiry) return 'your question on our page';
+  if (l.leadType === 'request') return 'your post looking for help with ' + (topic || 'tutoring');
+  if ((s.gaps || []).includes('past-papers')) return 'that you were looking for past papers';
+  if ((s.gaps || []).includes('notes')) return 'that you were looking for good notes';
+  if ((s.gaps || []).includes('video-course')) return 'that you were after a recorded course';
+  if (s.demand) return 'that you are looking for a tutor';
+  if ((s.codes || []).length) return 'that you mentioned syllabus ' + s.codes[0];
+  if ((s.urgency || []).includes('exam-window')) return 'that exams are coming up';
+  return 'your page about ' + (topic || 'this subject');
 }
+
+// What the current draft was made from, so it can be saved as a template again.
+let filled = { text: '', spans: [] };
 
 function fillPitch() {
   const tpl = templates.find(t => t.id === currentTplId);
@@ -636,45 +714,76 @@ function fillPitch() {
     board: l && l.board ? EduPlanner.labelOf(EduPlanner.BOARDS, l.board) : (currentPlan && currentPlan.boards[0] ? EduPlanner.labelOf(EduPlanner.BOARDS, currentPlan.boards[0]) : 'your board'),
     subject: l && l.subject ? EduPlanner.labelOf(EduPlanner.SUBJECTS, l.subject) : (currentPlan && currentPlan.subjects[0] ? EduPlanner.labelOf(EduPlanner.SUBJECTS, currentPlan.subjects[0]) : 'your subject'),
     format: l && l.format ? EduPlanner.labelOf(EduPlanner.FORMATS, l.format) : (currentPlan && currentPlan.formats[0] ? EduPlanner.labelOf(EduPlanner.FORMATS, currentPlan.formats[0]) : 'online'),
-    region: reg ? reg.label : 'your region',
+    region: reg ? reg.label : (l && l.region) || 'your region',
     hook: hookFor(l)
   };
-  $('pitch-draft').value = tpl.body.replace(/\{\{(\w+)\}\}/g, (m, k) => vals[k] !== undefined ? vals[k] : m);
+  const spans = [];
+  let text = '', last = 0;
+  for (const m of tpl.body.matchAll(/\{\{(\w+)\}\}/g)) {
+    text += tpl.body.slice(last, m.index);
+    const v = vals[m[1]] === undefined ? m[0] : String(vals[m[1]]);
+    if (vals[m[1]] !== undefined) spans.push({ token: m[0], at: text.length, value: v });
+    text += v;
+    last = m.index + m[0].length;
+  }
+  filled = { text: text + tpl.body.slice(last), spans };
+  $('pitch-draft').value = filled.text;
+}
+
+// Turn an edited draft back into a template: each filled-in value becomes its
+// {{token}} again. The words around it decide which copy of the value it was.
+function draftToTemplate(draft) {
+  let out = '', from = 0;
+  filled.spans.forEach(({ token, at, value }) => {
+    let best = -1, bestScore = 0;
+    for (let i = draft.indexOf(value, from); i >= 0; i = draft.indexOf(value, i + 1)) {
+      let score = 0;
+      for (let k = 1; k <= 20 && at - k >= 0 && draft[i - k] === filled.text[at - k]; k++) score++;
+      for (let k = 0; k < 20 && draft[i + value.length + k] !== undefined && draft[i + value.length + k] === filled.text[at + value.length + k]; k++) score++;
+      if (score > bestScore) { best = i; bestScore = score; }
+    }
+    if (best < 0 || bestScore < 3) return;
+    out += draft.slice(from, best) + token;
+    from = best + value.length;
+  });
+  return out + draft.slice(from);
 }
 
 async function copyPitch() {
   const text = $('pitch-draft').value.trim();
   if (!text) { toast('Nothing to copy yet'); return; }
-  await navigator.clipboard.writeText(text);
-  toast('Pitch copied to clipboard');
+  await copyText(text, 'Pitch copied to clipboard');
 }
 
 async function savePitchTemplate() {
   const tpl = templates.find(t => t.id === currentTplId);
   if (!tpl) return;
-  tpl.body = $('pitch-draft').value;
-  tpl.updatedAt = Date.now();
-  await EduDB.put('templates', tpl);
+  const body = draftToTemplate($('pitch-draft').value);
+  if (!body.trim()) { toast('The template cannot be empty'); return; }
+  try {
+    await EduDB.put('templates', Object.assign({}, tpl, { body, updatedAt: Date.now() }));
+  } catch (e) { toast('Could not save the template'); return; }
+  tpl.body = body;
+  fillPitch();
   toast('Template "' + tpl.label + '" saved');
 }
 
 // ── Signals view ─────────────────────────────────────────────────────────────
 async function renderSignals() {
   const wrap = $('sig-content');
+  const hash = (currentPlan && currentPlan.planHash) || bgState.planHash;
+  // Read first, then draw in one go, so two quick refreshes cannot double up.
+  const snaps = !hash ? [] : (await EduDB.getAllByIndex('snapshots', 'planHash', hash).catch(() => []))
+    .sort((a, b) => b.at - a.at);
   wrap.innerHTML = '';
-
-  // Run-to-run diff for the current plan hash.
-  if (currentPlan || bgState.planHash) {
-    const hash = (currentPlan && currentPlan.planHash) || bgState.planHash;
-    const snaps = (await EduDB.getAllByIndex('snapshots', 'planHash', hash).catch(() => []))
-      .sort((a, b) => b.at - a.at);
+  {
     if (snaps.length) {
       const s = snaps[0];
       const box = document.createElement('div');
       box.className = 'diffbox';
-      box.innerHTML = 'Latest run snapshot (' + fmtTime(s.at) + '): <b>' + s.count + '</b> lead(s)' +
+      box.innerHTML = 'Latest run snapshot (' + fmtWhen(s.at) + '): <b>' + Number(s.count) + '</b> lead(s)' +
         (s.diff && s.diff.vsRunId
-          ? ' · vs previous run: <b>+' + s.diff.added + '</b> new, <b>−' + s.diff.removed + '</b> gone'
+          ? ' · vs previous run: <b>+' + Number(s.diff.added) + '</b> new, <b>−' + Number(s.diff.removed) + '</b> not seen this time'
           : ' · first snapshot for this plan — diffs appear from the next run');
       wrap.appendChild(box);
     }
@@ -714,7 +823,7 @@ async function renderSignals() {
       const pct = part.max ? Math.round((part.pts / part.max) * 100) : 0;
       row.innerHTML = '<span class="lbl">' + esc(part.label) + '</span>' +
         '<span class="track"><span class="fill" style="width:' + pct + '%"></span></span>' +
-        '<span class="val">' + part.pts + '/' + part.max + '</span>';
+        '<span class="val">' + Number(part.pts) + '/' + Number(part.max) + '</span>';
       bars.appendChild(row);
     });
     card.appendChild(bars);
@@ -778,17 +887,17 @@ function appendLogLine(line) {
 
 async function loadLogs() {
   const box = $('logbox');
+  const rows = (await EduDB.getAll('logs').catch(() => [])).sort((a, b) => a.ts - b.ts).slice(-300);
   box.innerHTML = '';
   logLinesInDom = 0;
-  const rows = (await EduDB.getAll('logs').catch(() => [])).sort((a, b) => a.ts - b.ts).slice(-300);
   rows.forEach(appendLogLine);
 }
 
 // ── Trash / DNC / Export view ────────────────────────────────────────────────
 async function renderTrash() {
   const wrap = $('trash-list');
-  wrap.innerHTML = '';
   const items = (await EduDB.getAll('trash').catch(() => [])).sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
+  wrap.innerHTML = '';
   if (!items.length) {
     wrap.innerHTML = '<div class="empty">Trash is empty. Deleted leads wait here until you purge them.</div>';
     return;
@@ -807,7 +916,8 @@ async function renderTrash() {
     rest.className = 'minibtn';
     rest.textContent = 'Restore';
     rest.addEventListener('click', async () => {
-      await sendBg({ type: 'EDU_TRASH_RESTORE', key: it.key });
+      const res = await sendBg({ type: 'EDU_TRASH_RESTORE', key: it.key });
+      if (!res || !res.ok) { toast(res && res.error === 'dnc' ? 'This contact is on your Do-Not-Contact list' : NO_ANSWER); return; }
       leads = await EduDB.getAll('leads');
       renderTrash();
       toast('Restored');
@@ -829,8 +939,8 @@ async function renderTrash() {
 
 async function renderDnc() {
   const wrap = $('dnc-list');
-  wrap.innerHTML = '';
   const items = (await EduDB.getAll('dnc_list').catch(() => [])).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+  wrap.innerHTML = '';
   if (!items.length) {
     wrap.innerHTML = '<div class="empty">No suppressed contacts. Anyone who opts out belongs here immediately.</div>';
     return;
@@ -887,8 +997,18 @@ const EXPORT_COLUMNS = [
 
 let exportCols = EXPORT_COLUMNS.map(c => c.id);
 
+// Remembers which columns existed when the choice was made, so a column added
+// by a later version is switched on instead of silently missing.
+async function loadCols() {
+  const saved = await EduDB.localGet('eduCols', null);
+  if (!saved) return;
+  const on = Array.isArray(saved) ? saved : saved.on || [];
+  const known = Array.isArray(saved) ? EXPORT_COLUMNS.map(c => c.id).filter(id => id !== 'who' && id !== 'ageDays') : saved.known || [];
+  exportCols = EXPORT_COLUMNS.map(c => c.id).filter(id => on.includes(id) || !known.includes(id));
+}
+
 async function renderColmap() {
-  exportCols = await EduDB.localGet('eduCols', exportCols);
+  await loadCols();
   const wrap = $('colmap');
   wrap.innerHTML = '';
   EXPORT_COLUMNS.forEach(c => {
@@ -899,7 +1019,7 @@ async function renderColmap() {
     cb.checked = exportCols.includes(c.id);
     cb.addEventListener('change', () => {
       exportCols = cb.checked ? [...new Set(exportCols.concat(c.id))] : exportCols.filter(x => x !== c.id);
-      EduDB.localSet({ eduCols: exportCols });
+      EduDB.localSet({ eduCols: { on: exportCols, known: EXPORT_COLUMNS.map(x => x.id) } });
     });
     lab.appendChild(cb);
     lab.appendChild(document.createTextNode(c.label));
@@ -938,21 +1058,29 @@ function triggerDownload(content, filename, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function exportCSV() {
+function exportRows() {
   const vis = visibleLeads();
-  if (!vis.length) { toast('No leads to export'); return; }
   const cols = EXPORT_COLUMNS.filter(c => exportCols.includes(c.id));
+  if (!vis.length) { toast(leads.length ? 'No leads match your filters, so there is nothing to export' : 'No leads to export'); return null; }
+  if (!cols.length) { toast('Tick at least one column to export'); return null; }
+  return { vis, cols, note: vis.length + (vis.length < leads.length ? ' of ' + leads.length + ' leads (your filters are on)' : ' lead(s)') };
+}
+
+function exportCSV() {
+  const x = exportRows();
+  if (!x) return;
+  const { vis, cols } = x;
   const head = cols.map(c => csvCell(c.label)).join(',');
   const rows = vis.map(l => cols.map(c => c.phone ? csvPhoneCell(c.get(l)) : csvCell(c.get(l))).join(','));
   const csv = '\ufeff' + [head, ...rows].join('\r\n');
   triggerDownload(csv, 'edupulse_' + exportStamp() + '.csv', 'text/csv;charset=utf-8');
-  toast('CSV downloaded · ' + vis.length + ' lead(s)');
+  toast('CSV downloaded · ' + x.note);
 }
 
 function exportJSON() {
-  const vis = visibleLeads();
-  if (!vis.length) { toast('No leads to export'); return; }
-  const cols = EXPORT_COLUMNS.filter(c => exportCols.includes(c.id));
+  const x = exportRows();
+  if (!x) return;
+  const { vis, cols } = x;
   const data = vis.map(l => {
     const o = {};
     cols.forEach(c => { const v = c.get(l); if (v !== '' && v !== null && v !== undefined) o[c.id] = v; });
@@ -961,7 +1089,7 @@ function exportJSON() {
     return o;
   });
   triggerDownload(JSON.stringify(data, null, 2), 'edupulse_' + exportStamp() + '.json', 'application/json');
-  toast('JSON downloaded · ' + vis.length + ' lead(s)');
+  toast('JSON downloaded · ' + x.note);
 }
 
 async function backupAll() {
@@ -970,23 +1098,27 @@ async function backupAll() {
   toast('Full backup downloaded');
 }
 
-function restoreBackup(file) {
-  const reader = new FileReader();
-  reader.onload = async () => {
-    try {
-      const data = JSON.parse(reader.result);
-      const n = await EduDB.importAll(data);
-      leads = await EduDB.getAll('leads');
-      templates = await EduDB.getAll('templates');
-      toast('Restored ' + n + ' record(s) from backup');
-      renderLeads();
-      renderTrash();
-      renderDnc();
-    } catch (e) {
-      toast('Restore failed: ' + e.message);
-    }
-  };
-  reader.readAsText(file);
+async function restoreBackup(file) {
+  try {
+    if (bgState.running) { toast('Stop the current run first'); return; }
+    let data;
+    try { data = JSON.parse(await file.text()); } catch (e) { throw new Error('this is not a backup file'); }
+    const n = await EduDB.importAll(data);
+    await sendBg({ type: 'EDU_RELOAD' });
+    leads = await EduDB.getAll('leads');
+    await ensureTemplates();
+    selectedKey = null;
+    renderFilterPills();
+    renderLeads();
+    renderTplPills();
+    fillPitch();
+    renderTrash();
+    renderDnc();
+    syncState(await sendBg({ type: 'EDU_GET_STATE' }));
+    toast('Restored ' + n + ' record(s) from backup');
+  } catch (e) {
+    toast('Nothing was changed: ' + e.message);
+  }
 }
 
 // ── Settings drawer ──────────────────────────────────────────────────────────
@@ -1014,10 +1146,12 @@ async function saveSettings() {
   const url = $('set-adapter-url').value.trim();
   settings.remoteAdapterUrl = /^https:\/\//i.test(url) ? url : '';
   await EduDB.localSet({ eduByokKey: $('set-byok-key').value.trim() });
-  await sendBg({ type: 'EDU_SETTINGS', settings });
+  const res = await sendBg({ type: 'EDU_SETTINGS', settings });
+  if (!res || !res.ok) { toast(NO_ANSWER); return; }
+  settings = res.settings || settings;
   $('count-cap').textContent = settings.sessionCap;
   openDrawer(false);
-  toast('Settings saved');
+  toast(url && !settings.remoteAdapterUrl ? 'Saved, but the config link must start with https://' : 'Settings saved');
 }
 
 // ── Background messages ──────────────────────────────────────────────────────
@@ -1026,15 +1160,12 @@ function listenToBackground() {
     if (!msg || !msg.type) return;
     if (msg.type === 'EDU_STATE') {
       bgState = msg.state;
+      if (typeof bgState.dailyUsed === 'number') dailyUsed = bgState.dailyUsed;
       updateStateUI();
     } else if (msg.type === 'EDU_LOG') {
       if ($('view-logs').classList.contains('active')) appendLogLine(msg.line);
     } else if (msg.type === 'EDU_LEADS_CHANGED') {
-      EduDB.getAll('leads').then(rows => {
-        leads = rows;
-        if ($('view-leads').classList.contains('active')) { renderFilterPills(); renderLeads(); }
-        if ($('view-signals').classList.contains('active')) renderSignals();
-      });
+      refreshLeadsSoon();
     } else if (msg.type === 'EDU_CHECKPOINT') {
       checkpointAt = msg.at;
       resumable = msg.status === 'paused' || msg.status === 'stopped';
@@ -1048,7 +1179,10 @@ function listenToBackground() {
           ? 'Run complete 🎉 ' + msg.fresh + ' new lead(s) — see the Leads view'
           : 'Run finished with 0 new leads — check the Logs view for why');
       } else {
-        toast('Run halted — resumable from checkpoint');
+        toast(msg.reason === 'session-cap' ? 'Paused at your session limit. Press Resume to continue.'
+          : msg.reason === 'daily-cap' ? 'Paused at your daily limit. Press Resume tomorrow, or raise it in Settings.'
+          : msg.reason === 'error' ? 'The run hit an error. Press Resume to continue.'
+          : 'Run stopped. Press Resume to continue it.');
       }
       sendBg({ type: 'EDU_GET_STATE' }).then(syncState);
     }
@@ -1067,17 +1201,9 @@ function syncState(res) {
 
 // ── Default templates fallback (if worker seeding has not run yet) ──────────
 async function ensureTemplates() {
-  templates = await EduDB.getAll('templates').catch(() => []);
-  if (templates.length) return;
-  const now = Date.now();
-  templates = [
-    { id: 'trial', label: '1-on-1 Trial', body: 'Hi {{name}}, I teach {{board}} {{subject}} ({{format}}) and noticed {{hook}}. I offer a free 30-minute trial lesson tailored to {{region}} students — would this week or next suit you?', updatedAt: now },
-    { id: 'group', label: 'Group Class', body: 'Hello {{name}}! Enrolment is open for my small-group {{board}} {{subject}} cohort ({{format}}). Since {{hook}}, the next batch is timed for your exam window. Seats are limited — shall I share the schedule for {{region}}?', updatedAt: now },
-    { id: 'video', label: 'Video Course', body: 'Hi {{name}}, my complete {{board}} {{subject}} video course covers every syllabus point with worked examples. Given {{hook}}, it could be a strong fit — happy to send a free sample chapter.', updatedAt: now },
-    { id: 'papers', label: 'Past Papers', body: 'Hi {{name}}, I maintain a solved {{board}} {{subject}} past-paper and marking-guide bundle (latest sessions included). Noticed {{hook}} — want the topic-wise index to check coverage?', updatedAt: now },
-    { id: 'notes', label: 'Notes', body: 'Hello {{name}}! My concise {{board}} {{subject}} notes are exam-board aligned and updated for the current syllabus. Since {{hook}}, I think they would help — may I send a free unit so you can judge the quality?', updatedAt: now }
-  ];
-  await EduDB.bulkPut('templates', templates);
+  const rows = await EduDB.getAll('templates').catch(() => []);
+  templates = EduPlanner.refreshTemplates(rows);
+  if (!rows.length) await EduDB.bulkPut('templates', templates).catch(() => {});
 }
 
 // ── Event wiring ─────────────────────────────────────────────────────────────
@@ -1115,14 +1241,14 @@ function bindEvents() {
     if (bgState.running && bgState.paused) await sendBg({ type: 'EDU_RESUME_LIVE' });
     else if (resumable) {
       const res = await sendBg({ type: 'EDU_RESUME_CHECKPOINT' });
-      toast(res && res.ok ? 'Resuming from checkpoint…' : 'No usable checkpoint found');
+      toast(!res ? NO_ANSWER : res.ok ? 'Resuming from checkpoint…' : START_ERRORS[res.error] || 'Could not resume');
     }
   });
 
   // Leads filters
-  $('lead-search').addEventListener('input', () => { filters.search = $('lead-search').value.trim(); renderLeads(); });
-  $('fil-type').addEventListener('change', () => { filters.type = $('fil-type').value; renderLeads(); });
-  $('fil-stage').addEventListener('change', () => { filters.stage = $('fil-stage').value; renderLeads(); });
+  $('lead-search').addEventListener('input', () => { filters.search = $('lead-search').value.trim(); filtersChanged(); });
+  $('fil-type').addEventListener('change', () => { filters.type = $('fil-type').value; filtersChanged(); });
+  $('fil-stage').addEventListener('change', () => { filters.stage = $('fil-stage').value; filtersChanged(); });
 
   // Pitch
   $('copy-pitch-btn').addEventListener('click', copyPitch);
@@ -1148,11 +1274,13 @@ function bindEvents() {
   $('dnc-add-btn').addEventListener('click', async () => {
     const v = $('dnc-input').value.trim();
     if (!v) return;
-    await sendBg({ type: 'EDU_DNC_ADD', value: v, reason: $('dnc-reason').value.trim() });
+    const res = await sendBg({ type: 'EDU_DNC_ADD', value: v, reason: $('dnc-reason').value.trim() });
+    if (!res || !res.ok) { toast(res ? 'Type an email, phone, @handle or website' : NO_ANSWER); return; }
     $('dnc-input').value = '';
     $('dnc-reason').value = '';
     renderDnc();
-    toast('Added to DNC — future runs will skip it');
+    if (res.moved) renderTrash();
+    toast('Added. Future runs will skip it' + (res.moved ? ', and ' + res.moved + ' saved lead(s) moved to Trash' : ''));
   });
 
   // Export
@@ -1161,7 +1289,13 @@ function bindEvents() {
   $('tel-csv').addEventListener('click', exportCSV);
   $('tel-json').addEventListener('click', exportJSON);
   $('backup-btn').addEventListener('click', backupAll);
-  $('restore-btn').addEventListener('click', () => $('restore-file').click());
+  let restoreArmed = 0;
+  $('restore-btn').addEventListener('click', () => {
+    if (bgState.running) { toast('Stop the current run first'); return; }
+    if (Date.now() - restoreArmed < 5000) { restoreArmed = 0; $('restore-file').click(); return; }
+    restoreArmed = Date.now();
+    toast('This replaces your current leads. Press again to choose the file.');
+  });
   $('restore-file').addEventListener('change', () => {
     const f = $('restore-file').files[0];
     if (f) restoreBackup(f);
@@ -1202,7 +1336,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('prompt-box').addEventListener('input', persistDraft);
   $('url-queue').addEventListener('input', persistDraft);
 
+  await loadCols();
   renderTplPills();
+  fillPitch();
   updateStateUI();
 
   // Opened while looking at a social site: go straight to the Social page.
@@ -1211,17 +1347,17 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 let draftTimer = null;
+function saveDraft() {
+  clearTimeout(draftTimer);
+  draftTimer = null;
+  return EduDB.localSet({ eduDraft: { prompt: $('prompt-box').value, plan: currentPlan, urls: $('url-queue').value } });
+}
 function persistDraft() {
   clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => {
-    EduDB.localSet({ eduDraft: { prompt: $('prompt-box').value, plan: currentPlan, urls: $('url-queue').value } });
-  }, 500);
+  draftTimer = setTimeout(saveDraft, 300);
 }
-
-// Persist plan edits too (chips change currentPlan in place).
-setInterval(() => {
-  if (currentPlan) persistDraft();
-}, 4000);
+// The popup closes the moment the user clicks elsewhere.
+window.addEventListener('pagehide', () => { if (draftTimer) saveDraft(); });
 
 // Test hook for the regression harness.
 if (typeof globalThis !== 'undefined') {
@@ -1232,7 +1368,7 @@ if (typeof globalThis !== 'undefined') {
     get currentPlan() { return currentPlan; },
     set currentPlan(v) { currentPlan = v; },
     get templates() { return templates; },
-    renderLeads, renderFilterPills, renderSignals, renderChips, fillPitch, switchView,
+    renderLeads, renderFilterPills, renderSignals, renderChips, fillPitch, switchView, draftToTemplate,
     get selectedKey() { return selectedKey; },
     set selectedKey(v) { selectedKey = v; }
   };

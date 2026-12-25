@@ -11,6 +11,7 @@ importScripts('db.js', 'planner.js', 'adapters.js', 'social.js');
 
 // ── Tunables ─────────────────────────────────────────────────────────────────
 const PAGE_TIMEOUT_MS = 25000;        // failsafe per queue item
+const SLOW_PAGE_MS = 15000;           // stop waiting for 'complete' and read what is there
 const SETTLE_MS = 2200;               // let JS-heavy pages paint before injecting
 const BASE_INTERVAL_MS = 2500;        // per-domain minimum spacing
 const JITTER_MS = [400, 1800];        // random extra delay added to every item
@@ -42,9 +43,13 @@ let settings = {
 let leadCount = 0;
 let lastDomainHit = {};          // domain -> ts
 let backoffs = {};               // domain -> {strikes, until}
-let workTabId = null;            // tab we created for the current item
 let createdTabIds = new Set();
-let socialScan = null;            // { tabId, own } for one user-clicked social page scan
+const manualScans = new Map();   // tabId -> { plan, own, social } for user-clicked page scans
+let starting = false;            // guards against a double click on Start or Resume
+let runSeen = new Set();         // every lead key met this run, new or already known
+let dailyCount = 0;
+const MAX_AUTO_RESUMES = 5;      // per run, after the browser stops this worker
+const PAGE_FILES = ['planner.js', 'adapters.js', 'social.js', 'content.js'];
 let runFresh = 0;                // leads created during the current run
 let discoveredCount = 0;         // harvested result links enqueued this run
 const DISCOVERY_CAP = 24;        // max harvested pages per run
@@ -54,29 +59,83 @@ let lastDohAt = 0;
 const dohCache = {};             // domain -> {mx, spf, at}
 
 // ── Boot / hydration ─────────────────────────────────────────────────────────
+// Chrome can stop a worker at any time. chrome.storage.session outlives the
+// worker but not the browser, so its note tells a crash from a restart: after a
+// crash the run carries on by itself, after a restart it waits for Resume.
+function sessionStore(method, arg) {
+  return new Promise(resolve => {
+    try {
+      if (!chrome.storage.session) { resolve({}); return; }
+      Promise.resolve(chrome.storage.session[method](arg)).then(r => resolve(r || {}), () => resolve({}));
+    } catch (e) { resolve({}); }
+  });
+}
+let liveRestarts = 0;
+function noteLive() {
+  return sessionStore('set', { eduRun: { runId, restarts: liveRestarts, tabs: [...createdTabIds] } });
+}
+function clearLive() {
+  liveRestarts = 0;
+  try { if (chrome.alarms) chrome.alarms.clear('edu-watchdog'); } catch (e) {}
+  return sessionStore('remove', 'eduRun');
+}
+function armWatchdog() {
+  try { if (chrome.alarms) chrome.alarms.create('edu-watchdog', { periodInMinutes: 1 }); } catch (e) {}
+}
+// The alarm's only job is to wake the worker; boot() does the recovery.
+if (chrome.alarms && chrome.alarms.onAlarm) chrome.alarms.onAlarm.addListener(() => {});
+
+function cleanSettings(raw) {
+  const r = raw || {}, num = (v, d, max) => Math.max(1, Math.min(max, parseInt(v, 10) || d));
+  return {
+    sessionCap: num(r.sessionCap, DEFAULT_SESSION_CAP, 2000),
+    dailyCap: num(r.dailyCap, DEFAULT_DAILY_CAP, 5000),
+    pauseOnTabSwitch: r.pauseOnTabSwitch === true,
+    dohEnabled: r.dohEnabled === true,
+    byokEnabled: r.byokEnabled === true,
+    socialScan: r.socialScan === true,
+    remoteAdapterUrl: /^https:\/\//i.test(r.remoteAdapterUrl || '') ? String(r.remoteAdapterUrl) : ''
+  };
+}
+
+async function loadAdapters() {
+  if (!settings.remoteAdapterUrl) { adapters = EduAdapters.DEFAULT_ADAPTERS; return; }
+  const remote = await EduAdapters.loadRemote(settings.remoteAdapterUrl,
+    (k, d) => EduDB.localGet(k, d), (o) => EduDB.localSet(o));
+  adapters = EduAdapters.mergeAdapters(EduAdapters.DEFAULT_ADAPTERS, remote);
+}
+
 async function boot() {
   const stored = await EduDB.localGetMany(['eduSettings', 'eduDaily']);
-  if (stored.eduSettings) settings = Object.assign(settings, stored.eduSettings);
+  if (stored.eduSettings) settings = cleanSettings(stored.eduSettings);
   leadCount = await EduDB.count('leads').catch(() => 0);
-  if (settings.remoteAdapterUrl) {
-    const remote = await EduAdapters.loadRemote(
-      settings.remoteAdapterUrl,
-      (k, d) => EduDB.localGet(k, d),
-      (o) => EduDB.localSet(o)
-    );
-    adapters = EduAdapters.mergeAdapters(EduAdapters.DEFAULT_ADAPTERS, remote);
+  dailyCount = await dailyUsed();
+  // Never awaited: a slow or dead config host must not hold up the extension.
+  loadAdapters().catch(() => {});
+
+  const live = (await sessionStore('get', 'eduRun')).eduRun;
+  if (live) {
+    for (const id of live.tabs || []) {
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      if (tab && !tab.active) await chrome.tabs.remove(id).catch(() => {});
+    }
   }
-  // Surface a resumable checkpoint, but never auto-run.
-  const cp = await EduDB.get('checkpoints', 'current');
-  if (cp && cp.status === 'running') {
+  const cp = await EduDB.get('checkpoints', 'current').catch(() => null);
+  if (!cp || cp.status !== 'running') return;
+  if (live && live.runId === cp.runId && (live.restarts || 0) < MAX_AUTO_RESUMES) {
+    liveRestarts = (live.restarts || 0) + 1;
+    loadCheckpoint(cp);
+    log('Carrying on after Chrome paused the extension — item ' + (queueIndex + 1) + '/' + queue.length, 'info');
+    launch();
+  } else {
     cp.status = 'paused';
     await EduDB.put('checkpoints', cp);
   }
 }
 let stateReady = boot();
 
-chrome.runtime.onInstalled.addListener(() => { stateReady = boot(); seedTemplates(); createMenu(); });
-chrome.runtime.onStartup.addListener(() => { stateReady = boot(); });
+chrome.runtime.onInstalled.addListener(() => { seedTemplates().catch(() => {}); createMenu(); });
+chrome.runtime.onStartup.addListener(() => {});   // wakes the worker so boot() runs
 
 // Right-click → save. Chrome hands over the selected text itself, so nothing
 // is injected into the page the user is on.
@@ -101,7 +160,7 @@ async function saveSelection(info, tab) {
   if (EduSocial.isMessagesUrl(url)) { log('Not saved: private messages are never saved', 'warn'); flashBadge('✕', '#b45309'); return; }
   if (text.length < 5) { flashBadge('✕', '#b45309'); return; }
   const draft = await EduDB.localGet('eduDraft', null);
-  const usePlan = EduPlanner.normalizePlan(plan || (draft && draft.plan) || null);
+  const usePlan = EduPlanner.normalizePlan((draft && draft.plan) || plan || null);
   const r = EduSocial.leadFromText(text, url, { plan: usePlan, manual: true, context: (tab && tab.title) || '' }, EduPlanner);
   if (!r.lead) {
     log('Not saved: this looks written by a school-age student', 'warn');
@@ -116,21 +175,15 @@ async function saveSelection(info, tab) {
 }
 if (chrome.contextMenus) {
   chrome.contextMenus.onClicked.addListener((info, tab) => {
-    if (info.menuItemId === 'edu-save-selection') return saveSelection(info, tab);
+    if (info.menuItemId === 'edu-save-selection') {
+      return saveSelection(info, tab).catch(e => { log('Could not save the selection: ' + (e && e.message), 'err'); flashBadge('✕', '#b45309'); });
+    }
   });
 }
 
 async function seedTemplates() {
-  const existing = await EduDB.count('templates').catch(() => 0);
-  if (existing > 0) return;
-  const now = Date.now();
-  await EduDB.bulkPut('templates', [
-    { id: 'trial', label: '1-on-1 Trial', body: 'Hi {{name}}, I teach {{board}} {{subject}} ({{format}}) and noticed {{hook}}. I offer a free 30-minute trial lesson tailored to {{region}} students — would this week or next suit you?', updatedAt: now },
-    { id: 'group', label: 'Group Class', body: 'Hello {{name}}! Enrolment is open for my small-group {{board}} {{subject}} cohort ({{format}}). Since {{hook}}, the next batch is timed for your exam window. Seats are limited — shall I share the schedule for {{region}}?', updatedAt: now },
-    { id: 'video', label: 'Video Course', body: 'Hi {{name}}, my complete {{board}} {{subject}} video course covers every syllabus point with worked examples. Given {{hook}}, it could be a strong fit — happy to send a free sample chapter.', updatedAt: now },
-    { id: 'papers', label: 'Past Papers', body: 'Hi {{name}}, I maintain a solved {{board}} {{subject}} past-paper and marking-guide bundle (latest sessions included). Noticed {{hook}} — want the topic-wise index to check coverage?', updatedAt: now },
-    { id: 'notes', label: 'Notes', body: 'Hello {{name}}! My concise {{board}} {{subject}} notes are exam-board aligned and updated for the current syllabus. Since {{hook}}, I think they would help — may I send a free unit so you can judge the quality?', updatedAt: now }
-  ]);
+  const rows = await EduDB.getAll('templates');
+  await EduDB.bulkPut('templates', EduPlanner.refreshTemplates(rows));
 }
 
 // Keep the worker alive during a run (MV3 workers idle out in ~30s).
@@ -167,6 +220,7 @@ function publicState() {
     sessionCap: settings.sessionCap,
     dailyCap: settings.dailyCap,
     leadCount,
+    dailyUsed: dailyCount,
     planSummary: plan ? EduPlanner.planSummary(plan) : '',
     planHash: plan ? plan.planHash : '',
     backoffs: Object.fromEntries(Object.entries(backoffs).filter(([, b]) => b.until > Date.now()).map(([d, b]) => [d, b.until]))
@@ -174,18 +228,18 @@ function publicState() {
 }
 
 // ── Daily cap bookkeeping ────────────────────────────────────────────────────
+function today() {              // the user's own day, not UTC
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
 async function dailyUsed() {
   const d = await EduDB.localGet('eduDaily', null);
-  const today = new Date().toISOString().slice(0, 10);
-  return d && d.date === today ? d.count : 0;
+  return d && d.date === today() ? d.count : 0;
 }
 
 async function bumpDaily() {
-  const today = new Date().toISOString().slice(0, 10);
-  const d = await EduDB.localGet('eduDaily', null);
-  const count = (d && d.date === today ? d.count : 0) + 1;
-  await EduDB.localSet({ eduDaily: { date: today, count } });
-  return count;
+  dailyCount = (await dailyUsed()) + 1;
+  await EduDB.localSet({ eduDaily: { date: today(), count: dailyCount } });
 }
 
 // ── Checkpoints ──────────────────────────────────────────────────────────────
@@ -195,10 +249,37 @@ async function saveCheckpoint(status) {
     status,
     plan, runId,
     queue, queueIndex,
-    sessionCount,
+    sessionCount, runFresh, discoveredCount,
+    seen: [...runSeen].slice(0, 5000),
     savedAt: Date.now()
-  }).catch(() => {});
+  }).catch(e => log('Could not save the checkpoint: ' + (e && e.message), 'err'));
   notify({ type: 'EDU_CHECKPOINT', at: Date.now(), status });
+}
+
+function loadCheckpoint(cp) {
+  plan = EduPlanner.normalizePlan(cp.plan);
+  runId = cp.runId;
+  queue = cp.queue;
+  queueIndex = cp.queueIndex || 0;
+  sessionCount = cp.sessionCount || 0;
+  runFresh = cp.runFresh || 0;
+  discoveredCount = cp.discoveredCount || 0;
+  runSeen = new Set(cp.seen || []);
+}
+
+// Start the loop on whatever is loaded in the queue.
+function launch() {
+  stopFlag = false;
+  paused = false;
+  running = true;
+  runToken++;
+  noteLive();
+  armWatchdog();
+  const token = runToken;
+  runLoop(token).catch(e => {
+    log('The run hit an error: ' + (e && e.message), 'err');
+    if (token === runToken) finishRun('error').catch(() => {});
+  });
 }
 
 // ── Scoring ──────────────────────────────────────────────────────────────────
@@ -217,7 +298,7 @@ function scoreLead(lead, activePlan) {
   add('Syllabus code', codePts, 10);
   const fmtPts = p.formats.length ? (s.formats || []).some(f => p.formats.includes(f)) ? 15 : 0 : ((s.formats || []).length ? 8 : 0);
   add('Format match', fmtPts, 15);
-  const touchPts = (lead.email ? 6 : 0) + (lead.whatsapp ? 6 : 0) + (lead.phone ? 2 : 0) + (lead.social ? 1 : 0);
+  const touchPts = preferredContact(lead, p) ? 15 : (lead.email ? 6 : 0) + (lead.whatsapp ? 6 : 0) + (lead.phone ? 2 : 0) + (lead.social ? 1 : 0);
   add('Touchpoints', Math.min(15, touchPts), 15);
   const urgPts = (s.urgency || []).includes('exam-window') ? 6 : 0;
   const urg2 = (s.urgency || []).includes('urgent-words') ? 4 : 0;
@@ -229,6 +310,11 @@ function scoreLead(lead, activePlan) {
 
   const total = parts.reduce((a, x) => a + x.pts, 0);
   return { score: Math.min(100, total), breakdown: parts };
+}
+
+// Does the lead offer a contact type the user asked for in the plan?
+function preferredContact(lead, p) {
+  return (p.touchpoints || []).some(t => t === 'phone' ? lead.phone || lead.whatsapp : t !== 'website' && lead[t]);
 }
 
 // A person asking for a tutor is worth more than any page that mentions one,
@@ -243,7 +329,7 @@ function scoreRequest(lead, p) {
     { label: 'Board match', pts: hit(s.boards, p.boards, 10), max: 10 },
     { label: 'Region match', pts: lead.region && (p.regions || []).includes(lead.region) ? 10 : 0, max: 10 },
     { label: 'Recent post', pts: age === null || age === undefined ? 0 : age <= 7 ? 10 : age <= 30 ? 6 : 2, max: 10 },
-    { label: 'Contact in post', pts: lead.email || lead.whatsapp || lead.phone ? 10 : 0, max: 10 },
+    { label: 'Contact in post', pts: preferredContact(lead, p) ? 10 : lead.email || lead.whatsapp || lead.phone ? ((p.touchpoints || []).length ? 5 : 10) : 0, max: 10 },
     { label: 'Format match', pts: hit(s.formats, p.formats, 5), max: 5 },
     { label: 'Urgency', pts: (s.urgency || []).length ? 5 : 0, max: 5 }
   ];
@@ -258,27 +344,50 @@ function leadKey(lead) {
   return EduPlanner.djb2(lead.domain + '|' + contact);
 }
 
-async function dncMatch(lead) {
-  const checks = [lead.email, lead.whatsapp, lead.phone, lead.social, lead.domain].filter(Boolean);
-  for (const v of checks) {
-    const hit = await EduDB.get('dnc_list', EduPlanner.djb2('dnc|' + String(v).toLowerCase()));
+// One comparable form for anything a person might paste into the DNC list.
+function dncForm(value) {
+  const v = String(value || '').trim().toLowerCase();
+  if (!v) return '';
+  if (/^[^\s@/]+@[^\s@/]+\.[a-z]{2,24}$/.test(v)) return v;
+  if (/^[+\d][\d\s().-]{6,}$/.test(v)) return 'tel:' + v.replace(/\D/g, '').replace(/^00/, '').slice(-9);
+  if (v[0] === '@') return v;
+  return v.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/#.*$/, '').replace(/\/+$/, '');
+}
+
+async function dncIndex() {
+  return new Map((await EduDB.getAll('dnc_list')).map(e => [dncForm(e.value), e]));
+}
+
+function dncMatch(lead, index) {
+  const values = [lead.email, lead.whatsapp, lead.phone, lead.social, lead.domain, lead.url,
+    lead.email ? lead.email.split('@')[1] : ''];
+  for (const v of values) {
+    const hit = v && index.get(dncForm(v));
     if (hit) return hit;
   }
   return null;
 }
 
+async function trashLead(lead) {
+  await EduDB.put('trash', Object.assign({}, lead, { deletedAt: Date.now() }));
+  await EduDB.del('leads', lead.key);
+  leadCount = Math.max(0, leadCount - 1);
+}
+
 async function saveLeads(rawLeads, pageUrl, origin) {
   const usePlan = origin ? origin.plan : plan;
   let fresh = 0, dupes = 0, dnc = 0, excluded = 0;
+  const dncList = await dncIndex();
   for (const raw of rawLeads || []) {
     if (raw.excluded) { excluded++; log('Skipped (exclusion "' + raw.excluded + '"): ' + raw.name, 'skip'); continue; }
     const key = leadKey(raw);
+    if (!origin) runSeen.add(key);
+    const hit = dncMatch(raw, dncList);
+    if (hit) { dnc++; log('Skipped (DNC: ' + (hit.reason || 'listed') + '): ' + raw.name, 'skip'); continue; }
     const existing = await EduDB.get('leads', key);
     if (existing) { dupes++; continue; }
     const inTrash = await EduDB.get('trash', key);
     if (inTrash) { dupes++; continue; }
-    const hit = await dncMatch(raw);
-    if (hit) { dnc++; log('Skipped (DNC: ' + (hit.reason || 'listed') + '): ' + raw.name, 'skip'); continue; }
 
     const { score, breakdown } = scoreLead(raw, usePlan);
     const lead = Object.assign({}, raw, {
@@ -338,90 +447,88 @@ function clearStrikes(domain) { delete backoffs[domain]; }
 // onRemoved handling, and the result is ignored if the run moved on.
 function processUrl(url, token) {
   return new Promise((resolve) => {
-    let settled = false;
-    let createdTab = null;
-    let failsafe = null;
-    let removedListener = null;
-    let resultListener = null;
+    let settled = false, tabId = null, injected = false, slowTimer = null, failsafe = null;
 
     const finish = (out) => {
       if (settled) return;
       settled = true;
       clearTimeout(failsafe);
-      if (removedListener) chrome.tabs.onRemoved.removeListener(removedListener);
-      if (resultListener) chrome.runtime.onMessage.removeListener(resultListener);
-      if (createdTab !== null) {
-        createdTabIds.delete(createdTab);
-        chrome.tabs.remove(createdTab).catch(() => {});
+      clearTimeout(slowTimer);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.runtime.onMessage.removeListener(onResult);
+      if (tabId !== null) {
+        createdTabIds.delete(tabId);
+        chrome.tabs.remove(tabId).catch(() => {});
+        if (running) noteLive();
       }
-      workTabId = null;
       resolve(out);
     };
-
-    failsafe = setTimeout(() => finish({ skipped: true, reason: 'timeout' }), PAGE_TIMEOUT_MS);
-
-    resultListener = (msg, sender) => {
-      if (msg && msg.type === 'EDU_PAGE_RESULT' && sender.tab && sender.tab.id === workTabId) {
-        finish(msg);
+    const inject = async (delay) => {
+      if (injected) return;
+      injected = true;
+      await sleep(delay);
+      if (settled || token !== runToken) return;
+      try {
+        await chrome.scripting.executeScript({ target: { tabId }, files: PAGE_FILES });
+      } catch (e) {
+        finish({ skipped: true, reason: 'could not read page: ' + (e && e.message) });
       }
     };
-    chrome.runtime.onMessage.addListener(resultListener);
-
-    removedListener = (tabId) => {
-      if (tabId === workTabId) finish({ skipped: true, reason: 'tab-closed' });
+    const onResult = (msg, sender) => {
+      if (msg && msg.type === 'EDU_PAGE_RESULT' && sender.tab && sender.tab.id === tabId) finish(msg);
     };
-    chrome.tabs.onRemoved.addListener(removedListener);
+    const onRemoved = (id) => { if (id === tabId) finish({ skipped: true, reason: 'tab-closed' }); };
+    const onUpdated = (id, info) => { if (id === tabId && info.status === 'complete') inject(SETTLE_MS); };
 
-    chrome.tabs.create({ url, active: false }).then(tab => {
-      if (token !== runToken) { chrome.tabs.remove(tab.id).catch(() => {}); finish({ skipped: true, reason: 'cancelled' }); return; }
-      createdTab = tab.id;
-      createdTabIds.add(tab.id);
-      workTabId = tab.id;
-      const onUpdated = (tabId, info) => {
-        if (tabId === tab.id && info.status === 'complete') {
-          chrome.tabs.onUpdated.removeListener(onUpdated);
-          setTimeout(async () => {
-            if (settled || token !== runToken) return;
-            try {
-              await chrome.scripting.executeScript({
-                target: { tabId: tab.id },
-                files: ['planner.js', 'adapters.js', 'social.js', 'content.js']
-              });
-            } catch (e) {
-              finish({ skipped: true, reason: 'inject-failed: ' + (e && e.message) });
-            }
-          }, SETTLE_MS);
-        }
-      };
-      chrome.tabs.onUpdated.addListener(onUpdated);
-      // Pages that never reach 'complete' are caught by the failsafe.
-    }).catch(e => finish({ skipped: true, reason: 'tab-create-failed: ' + (e && e.message) }));
+    failsafe = setTimeout(() => finish({ skipped: true, reason: 'timeout' }), PAGE_TIMEOUT_MS);
+    chrome.runtime.onMessage.addListener(onResult);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+
+    chrome.tabs.create({ url, active: false }).then(async tab => {
+      if (settled || token !== runToken) {
+        chrome.tabs.remove(tab.id).catch(() => {});
+        finish({ skipped: true, reason: 'cancelled' });
+        return;
+      }
+      tabId = tab.id;
+      createdTabIds.add(tabId);
+      noteLive();
+      // Some pages never finish loading (ads, chat widgets): read them anyway.
+      slowTimer = setTimeout(() => inject(0), SLOW_PAGE_MS);
+      // The page may have finished before we knew its tab id.
+      const now = await chrome.tabs.get(tabId).catch(() => null);
+      if (now && now.status === 'complete' && /^https?:/.test(now.url || '')) inject(SETTLE_MS);
+    }).catch(e => finish({ skipped: true, reason: 'could not open tab: ' + (e && e.message) }));
   });
 }
 
 // Extract from an already-open tab (sources: open tabs / active tab).
-function processTab(tabId, token) {
+async function processTab(item, token) {
+  const { tabId } = item;
+  // Tab ids are reused after a browser restart, so make sure it is still the
+  // page the user chose before reading it.
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) return { skipped: true, reason: 'tab-closed' };
+  if (item.pageUrl && domainOf(tab.url || '') !== domainOf(item.pageUrl)) return { skipped: true, reason: 'tab now shows another site' };
+  if (token !== runToken) return { skipped: true, reason: 'cancelled' };
   return new Promise((resolve) => {
-    let settled = false;
-    let failsafe = null;
-    let resultListener = null;
+    let settled = false, failsafe = null;
+    const onResult = (msg, sender) => {
+      if (msg && msg.type === 'EDU_PAGE_RESULT' && sender.tab && sender.tab.id === tabId) finish(msg);
+    };
     const finish = (out) => {
       if (settled) return;
       settled = true;
       clearTimeout(failsafe);
-      if (resultListener) chrome.runtime.onMessage.removeListener(resultListener);
-      workTabId = null;
+      chrome.runtime.onMessage.removeListener(onResult);
       resolve(out);
     };
     failsafe = setTimeout(() => finish({ skipped: true, reason: 'timeout' }), PAGE_TIMEOUT_MS);
-    workTabId = tabId;
-    resultListener = (msg, sender) => {
-      if (msg && msg.type === 'EDU_PAGE_RESULT' && sender.tab && sender.tab.id === tabId) finish(msg);
-    };
-    chrome.runtime.onMessage.addListener(resultListener);
-    chrome.scripting.executeScript({ target: { tabId }, files: ['planner.js', 'adapters.js', 'social.js', 'content.js'] })
-      .catch(e => finish({ skipped: true, reason: 'inject-failed: ' + (e && e.message) }));
-    if (token !== runToken) finish({ skipped: true, reason: 'cancelled' });
+    chrome.runtime.onMessage.addListener(onResult);
+    chrome.scripting.executeScript({ target: { tabId }, files: PAGE_FILES })
+      .catch(e => finish({ skipped: true, reason: 'could not read page: ' + (e && e.message) }));
   });
 }
 
@@ -438,21 +545,21 @@ function describeSkipped(sk) {
 
 async function runLoop(token) {
   keepAlive(true);
+  let reason = 'done';
   while (queueIndex < queue.length) {
     if (token !== runToken || stopFlag) break;
     while (paused && token === runToken && !stopFlag) await sleep(500);
     if (token !== runToken || stopFlag) break;
 
-    if (sessionCount >= settings.sessionCap) { log('Session cap reached (' + settings.sessionCap + ')', 'warn'); break; }
-    const used = await dailyUsed();
-    if (used >= settings.dailyCap) { log('Daily cap reached (' + settings.dailyCap + ')', 'warn'); break; }
-    if (plan && leadCount >= 0 && plan.targetCount) {
+    if (sessionCount >= settings.sessionCap) { log('Session cap reached (' + settings.sessionCap + ')', 'warn'); reason = 'session-cap'; break; }
+    if (await dailyUsed() >= settings.dailyCap) { reason = 'daily-cap'; log('Daily cap reached (' + settings.dailyCap + ')', 'warn'); break; }
+    if (plan && plan.targetCount) {
       const planLeads = await EduDB.getAllByIndex('leads', 'runId', runId).catch(() => []);
-      if (planLeads.length >= plan.targetCount) { log('Target count reached (' + plan.targetCount + ')', 'ok'); break; }
+      if (planLeads.length >= plan.targetCount) { log('Target count reached (' + plan.targetCount + ')', 'ok'); reason = 'target'; break; }
     }
 
     const item = queue[queueIndex];
-    const domain = item.url ? domainOf(item.url) : 'tab';
+    const domain = domainOf(item.url || item.pageUrl || '') || 'tab';
     // A search engine that keeps refusing is dropped for this run instead of
     // waiting out ever longer backoffs for each remaining query.
     if (item.discovery && backoffs[domain] && backoffs[domain].strikes >= 2) {
@@ -463,20 +570,21 @@ async function runLoop(token) {
     if (item.url) await rateGate(domain);
     if (token !== runToken || stopFlag) break;
 
-    log('Scanning ' + (item.url || ('open tab #' + item.tabId)), 'info');
+    log('Scanning ' + (item.url || 'your open tab: ' + (item.label || domain)), 'info');
     pushState();
 
     const result = item.url
       ? await processUrl(item.url, token)
-      : await processTab(item.tabId, token);
+      : await processTab(item, token);
 
     if (token !== runToken) break;
 
     if (result.blocked) {
-      strike(domain);
+      const again = !!item.url && !item.retried;
+      if (item.url) strike(domain);
       // Requeue once at the end so one block does not lose the item.
-      if (!item.retried) { item.retried = true; queue.push(item); }
-      log('Blocked page on ' + domain + (item.retried ? ' — requeued' : ''), 'warn');
+      if (again) { item.retried = true; queue.push(Object.assign({}, item)); }
+      log('Blocked by ' + domain + ' (' + (result.reason || 'block-page') + ')' + (again ? ' — will try once more later' : ''), 'warn');
     } else if (result.skipped) {
       log('Skipped ' + (item.url || 'tab') + ' (' + (result.reason || 'unknown') + ')', 'skip');
     } else if (result.harvested) {
@@ -517,32 +625,49 @@ async function runLoop(token) {
   }
 
   if (token !== runToken) return;
+  await finishRun(reason);
+}
+
+// Every way a run can end goes through here, so nothing is left half-running.
+async function finishRun(reason) {
   running = false;
   paused = false;
   keepAlive(false);
-  const finished = queueIndex >= queue.length;
-  await saveCheckpoint(finished ? 'done' : (stopFlag ? 'stopped' : 'paused'));
-  if (finished) await writeSnapshot();
-  log(finished ? 'Run complete — queue exhausted, ' + runFresh + ' new lead(s) this run' : (stopFlag ? 'Run stopped' : 'Run halted (cap reached)'), finished ? 'ok' : 'warn');
-  if (finished && runFresh === 0) {
+  clearLive();
+  const finished = reason === 'done' || reason === 'target';
+  await saveCheckpoint(finished ? 'done' : reason === 'stopped' ? 'stopped' : 'paused');
+  if (reason === 'done') await writeSnapshot().catch(() => {});
+  await closeRunRecord(reason).catch(() => {});
+  const count = runFresh + ' new lead(s) this run';
+  log(finished ? 'Run complete — ' + count : reason === 'stopped' ? 'Run stopped by you — ' + count
+    : reason === 'error' ? 'Run paused after an error. Press Resume to continue.'
+      : 'Run paused at your ' + (reason === 'daily-cap' ? 'daily' : 'session') + ' cap. Press Resume to continue.', finished ? 'ok' : 'warn');
+  if (reason === 'done' && runFresh === 0) {
     log(EduPlanner.isRequestMode(plan)
-      ? '0 parent requests found. Try fewer chips (one subject, one country), or open a page where parents post and use "Scan current tab only"'
+      ? '0 new parent requests. Try fewer chips (one subject, one country), or use the Social page'
       : '0 new leads: enable "Auto-discover" on the Plan view, or queue specific public directory/community URLs', 'warn');
   }
-  notify({ type: 'EDU_RUN_DONE', finished, fresh: runFresh });
+  notify({ type: 'EDU_RUN_DONE', finished, reason, fresh: runFresh });
   pushState();
+}
+
+async function closeRunRecord(status) {
+  const rec = await EduDB.get('runs', runId);
+  if (rec) await EduDB.put('runs', Object.assign(rec, { status, fresh: runFresh, finishedAt: Date.now() }));
+  await EduDB.prune('runs', 'createdAt', 50);
+  await EduDB.prune('snapshots', 'at', 50);
 }
 
 // ── Snapshots & diffing ──────────────────────────────────────────────────────
 async function writeSnapshot() {
   if (!plan) return;
-  const leads = await EduDB.getAllByIndex('leads', 'runId', runId).catch(() => []);
-  const keys = leads.map(l => l.key);
+  // Leads met this run, including ones already saved by an earlier run.
+  const keys = [...runSeen];
   const prev = (await EduDB.getAllByIndex('snapshots', 'planHash', plan.planHash).catch(() => []))
     .sort((a, b) => b.at - a.at)[0];
   const prevKeys = new Set(prev ? prev.keys : []);
   const added = keys.filter(k => !prevKeys.has(k)).length;
-  const removed = prev ? prev.keys.filter(k => !keys.includes(k)).length : 0;
+  const removed = prev ? prev.keys.filter(k => !runSeen.has(k)).length : 0;
   await EduDB.put('snapshots', {
     id: runId,
     planHash: plan.planHash,
@@ -599,80 +724,107 @@ async function dohVerify(domain) {
 
 // ── Message router (gated on hydration) ──────────────────────────────────────
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  Promise.resolve(stateReady).catch(() => {}).then(() => handleMessage(msg, sender, sendResponse));
+  Promise.resolve(stateReady).catch(() => {})
+    .then(() => handleMessage(msg, sender, sendResponse))
+    .catch(e => {
+      starting = false;
+      log('Something went wrong (' + (msg && msg.type) + '): ' + (e && e.message), 'err');
+      sendResponse({ ok: false, error: (e && e.message) || 'error' });
+    });
   return true;
 });
 
-function handleMessage(msg, sender, sendResponse) {
+async function handleMessage(msg, sender, sendResponse) {
   const t = msg && msg.type;
+
+  // Scripts running inside web pages may only ask for the plan and report back;
+  // everything else must come from EduPulse's own pages.
+  const fromPage = sender && sender.tab && !String(sender.url || '').startsWith('chrome-extension://');
+  if (fromPage && t !== 'EDU_GET_CONTEXT' && t !== 'EDU_PAGE_RESULT') { sendResponse({ ok: false, error: 'not-allowed' }); return; }
 
   if (t === 'EDU_GET_CONTEXT') {
     // Content script asking for the plan + adapter selectors.
-    sendResponse({ plan: plan || { boards: [], subjects: [], codes: [], formats: [], exclusions: [] }, adapters,
-      social: socialScan && sender.tab && sender.tab.id === socialScan.tabId ? socialScan : null });
+    const scan = sender.tab ? manualScans.get(sender.tab.id) : null;
+    sendResponse({
+      plan: (scan && scan.plan) || plan || EduPlanner.normalizePlan({}), adapters,
+      social: scan && scan.social ? { own: scan.own } : null
+    });
     return;
   }
 
   if (t === 'EDU_PAGE_RESULT') {
-    // Handled by the per-item listener inside processUrl/processTab; also
-    // accept results from a manual "scan active tab" without a run.
-    if (!running && sender.tab && msg.leads) {
-      saveLeads(msg.leads, msg.url).then(stats => {
-        log('Active-tab scan: ' + stats.fresh + ' new lead(s)' + describeSkipped(msg.skippedPosts), stats.fresh ? 'ok' : 'info');
-        pushState();
-        notify({ type: 'EDU_SCAN_DONE', fresh: stats.fresh, dupes: stats.dupes, detail: describeSkipped(msg.skippedPosts) });
-      });
-    } else if (!running && sender.tab && (msg.skipped || msg.blocked)) {
-      log('Page not scanned (' + (msg.reason || 'unknown') + ')', 'warn');
-      notify({ type: 'EDU_SCAN_DONE', reason: msg.reason || 'unknown' });
-    }
-    if (sender.tab && socialScan && sender.tab.id === socialScan.tabId) socialScan = null;
+    // Run items are picked up by the listener inside processUrl/processTab.
+    // Here we only take results for pages the user asked to scan by hand.
+    const tabId = sender.tab ? sender.tab.id : null;
+    const scan = manualScans.get(tabId);
     sendResponse({ ok: true });
+    if (!scan) return;
+    manualScans.delete(tabId);
+    if (msg.skipped || msg.blocked || msg.harvested) {
+      const reason = msg.harvested ? 'search-page' : msg.reason || 'unknown';
+      log('Page not scanned (' + reason + ')', 'warn');
+      notify({ type: 'EDU_SCAN_DONE', reason });
+      return;
+    }
+    const stats = await saveLeads(msg.leads, msg.url, { plan: scan.plan, runId: 'scanned-by-hand' });
+    const detail = describeSkipped(msg.skippedPosts);
+    log('Page scan: ' + stats.fresh + ' new lead(s)' + (stats.dupes ? ', ' + stats.dupes + ' already saved' : '') +
+      (stats.dnc ? ', ' + stats.dnc + ' on your DNC list' : '') + (stats.excluded ? ', ' + stats.excluded + ' excluded' : '') + detail, stats.fresh ? 'ok' : 'info');
+    pushState();
+    notify({ type: 'EDU_SCAN_DONE', fresh: stats.fresh, dupes: stats.dupes, detail });
     return;
   }
 
   if (t === 'EDU_START') {
-    (async () => {
-      if (running) { sendResponse({ ok: false, error: 'already-running' }); return; }
-      plan = EduPlanner.normalizePlan(msg.plan);
-      runId = 'run-' + Date.now().toString(36);
-      queue = [];
-      runFresh = 0;
-      discoveredCount = 0;
-      if (msg.sources.discover) {
-        const disc = EduPlanner.buildDiscoveryQueries(plan);
-        disc.urls.forEach(u => queue.push({ url: u, discovery: true }));
-        if (disc.urls.length) log('Auto-discover: ' + disc.queries.length + ' search quer' + (disc.queries.length === 1 ? 'y' : 'ies') + ' → ' + disc.urls.length + ' search page(s): ' + disc.queries.join(' | '), 'info');
-      }
-      if (msg.sources.includeTabs) {
-        const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
-        tabs.forEach(tb => { if (!tb.url.startsWith('chrome') && !EduSocial.platformOf(tb.url) && !EduSocial.isMessagesUrl(tb.url)) queue.push({ tabId: tb.id, url: '', label: tb.title }); });
-      }
-      (msg.sources.urls || []).forEach(u => {
-        const v = String(u).trim();
-        if (!/^https?:\/\//i.test(v)) return;
-        // Runs never open social sites with the user's account.
-        if (EduSocial.platformOf(v)) { log('Skipped ' + v + ' — use the Social page for this site', 'skip'); return; }
-        queue.push({ url: v });
-      });
-      if (msg.sources.activeTab) {
-        const [tb] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tb && /^https?:/.test(tb.url || '') && !EduSocial.platformOf(tb.url)) queue.unshift({ tabId: tb.id, url: '' });
-      }
-      if (!queue.length) { sendResponse({ ok: false, error: 'empty-queue' }); return; }
-      queueIndex = 0;
-      sessionCount = 0;
-      stopFlag = false;
-      paused = false;
-      running = true;
-      runToken++;
-      await EduDB.put('runs', { id: runId, plan, status: 'running', createdAt: Date.now(), queueSize: queue.length });
-      await saveCheckpoint('running');
-      log('Run started — ' + queue.length + ' item(s), plan: ' + EduPlanner.planSummary(plan), 'ok');
-      pushState();
-      sendResponse({ ok: true, runId, queueSize: queue.length });
-      runLoop(runToken);
-    })();
+    if (running || starting) { sendResponse({ ok: false, error: 'already-running' }); return; }
+    const nextPlan = EduPlanner.normalizePlan(msg.plan);
+    const sources = msg.sources || {};
+    if (!nextPlan) { sendResponse({ ok: false, error: 'no-plan' }); return; }
+    starting = true;      // before anything is awaited, or a double click gets through
+    if (await dailyUsed() >= settings.dailyCap) { starting = false; sendResponse({ ok: false, error: 'daily-cap' }); return; }
+    // Built separately, so a start with nothing to scan keeps the old checkpoint.
+    const next = [];
+    if (sources.discover) {
+      const disc = EduPlanner.buildDiscoveryQueries(nextPlan);
+      disc.urls.forEach(u => next.push({ url: u, discovery: true }));
+      if (disc.urls.length) log('Auto-discover: ' + disc.queries.length + ' search quer' + (disc.queries.length === 1 ? 'y' : 'ies') + ' → ' + disc.urls.length + ' search page(s): ' + disc.queries.join(' | '), 'info');
+    }
+    const usableTab = tb => tb && /^https?:/.test(tb.url || '') && !EduSocial.platformOf(tb.url) && !EduSocial.isMessagesUrl(tb.url);
+    const asItem = tb => ({ tabId: tb.id, url: '', pageUrl: tb.url, label: tb.title });
+    if (sources.includeTabs) {
+      (await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] })).filter(usableTab).forEach(tb => next.push(asItem(tb)));
+    }
+    const listed = new Set();
+    (sources.urls || []).forEach(u => {
+      const v = String(u).trim();
+      if (!/^https?:\/\//i.test(v) || listed.has(v)) return;
+      listed.add(v);
+      // Runs never open social sites with the user's account.
+      if (EduSocial.platformOf(v)) { log('Skipped ' + v + ' — use the Social page for this site', 'skip'); return; }
+      next.push({ url: v });
+    });
+    if (sources.activeTab) {
+      const [tb] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (usableTab(tb) && !next.some(i => i.tabId === tb.id)) next.unshift(asItem(tb));
+    }
+    if (!next.length) { starting = false; sendResponse({ ok: false, error: 'empty-queue' }); return; }
+
+    plan = nextPlan;
+    runId = 'run-' + Date.now().toString(36);
+    queue = next;
+    queueIndex = 0;
+    sessionCount = 0;
+    runFresh = 0;
+    discoveredCount = 0;
+    runSeen = new Set();
+    liveRestarts = 0;
+    await EduDB.put('runs', { id: runId, plan, status: 'running', createdAt: Date.now(), queueSize: queue.length });
+    await saveCheckpoint('running');
+    log('Run started — ' + queue.length + ' item(s), plan: ' + EduPlanner.planSummary(plan), 'ok');
+    starting = false;
+    launch();
+    pushState();
+    sendResponse({ ok: true, runId, queueSize: queue.length });
     return;
   }
 
@@ -683,7 +835,7 @@ function handleMessage(msg, sender, sendResponse) {
   }
 
   if (t === 'EDU_RESUME_LIVE') {
-    if (running && paused) { paused = false; log('Run resumed', 'ok'); pushState(); }
+    if (running && paused) { paused = false; saveCheckpoint('running'); log('Run resumed', 'ok'); pushState(); }
     sendResponse({ ok: true });
     return;
   }
@@ -691,165 +843,156 @@ function handleMessage(msg, sender, sendResponse) {
   if (t === 'EDU_STOP') {
     if (running) {
       stopFlag = true;
-      paused = false;
-      runToken++;           // cancel in-flight item
-      running = false;
-      keepAlive(false);
+      runToken++;           // cancel the in-flight item
       createdTabIds.forEach(id => chrome.tabs.remove(id).catch(() => {}));
       createdTabIds.clear();
-      saveCheckpoint('stopped');
-      log('Run stopped by user', 'warn');
-      pushState();
+      await finishRun('stopped');
     }
     sendResponse({ ok: true });
     return;
   }
 
   if (t === 'EDU_RESUME_CHECKPOINT') {
-    (async () => {
-      const cp = await EduDB.get('checkpoints', 'current');
-      if (!cp || !cp.queue || cp.queueIndex >= cp.queue.length || cp.status === 'done') {
-        sendResponse({ ok: false, error: 'no-checkpoint' });
-        notify({ type: 'EDU_STATE', state: publicState() });
-        return;
-      }
-      if (running) { sendResponse({ ok: false, error: 'already-running' }); return; }
-      plan = EduPlanner.normalizePlan(cp.plan);
-      runId = cp.runId;
-      queue = cp.queue;
-      queueIndex = cp.queueIndex;
-      sessionCount = cp.sessionCount || 0;
-      stopFlag = false;
-      paused = false;
-      running = true;
-      runToken++;
-      log('Resumed from checkpoint at item ' + (queueIndex + 1) + '/' + queue.length, 'ok');
+    if (running || starting) { sendResponse({ ok: false, error: 'already-running' }); return; }
+    starting = true;
+    const cp = await EduDB.get('checkpoints', 'current');
+    if (!cp || !cp.queue || cp.queueIndex >= cp.queue.length || cp.status === 'done') {
+      starting = false;
+      sendResponse({ ok: false, error: 'no-checkpoint' });
       pushState();
-      sendResponse({ ok: true });
-      runLoop(runToken);
-    })();
+      return;
+    }
+    if (await dailyUsed() >= settings.dailyCap) { starting = false; sendResponse({ ok: false, error: 'daily-cap' }); return; }
+    loadCheckpoint(cp);
+    // Pressing Resume after the session cap starts a fresh session.
+    if (sessionCount >= settings.sessionCap) sessionCount = 0;
+    liveRestarts = 0;
+    log('Resumed from checkpoint at item ' + (queueIndex + 1) + '/' + queue.length, 'ok');
+    starting = false;
+    launch();
+    await saveCheckpoint('running');
+    pushState();
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (t === 'EDU_RELOAD') {          // a backup was just restored
+    leadCount = await EduDB.count('leads');
+    pushState();
+    sendResponse({ ok: true });
     return;
   }
 
   if (t === 'EDU_GET_STATE') {
-    (async () => {
-      const cp = await EduDB.get('checkpoints', 'current');
-      sendResponse({
-        state: publicState(),
-        resumable: !!(cp && cp.queue && cp.queueIndex < cp.queue.length && cp.status !== 'done' && !running),
-        checkpointAt: cp ? cp.savedAt : null,
-        dailyUsed: await dailyUsed(),
-        settings
-      });
-    })();
+    const cp = await EduDB.get('checkpoints', 'current');
+    dailyCount = await dailyUsed();
+    sendResponse({
+      state: publicState(),
+      resumable: !!(cp && cp.queue && cp.queueIndex < cp.queue.length && cp.status !== 'done' && !running),
+      checkpointAt: cp ? cp.savedAt : null,
+      dailyUsed: dailyCount,
+      settings
+    });
     return;
   }
 
   if (t === 'EDU_SETTINGS') {
-    settings = Object.assign(settings, msg.settings || {});
-    EduDB.localSet({ eduSettings: settings }).then(async () => {
-      if (settings.remoteAdapterUrl) {
-        const remote = await EduAdapters.loadRemote(settings.remoteAdapterUrl,
-          (k, d) => EduDB.localGet(k, d), (o) => EduDB.localSet(o));
-        adapters = EduAdapters.mergeAdapters(EduAdapters.DEFAULT_ADAPTERS, remote);
-      } else {
-        adapters = EduAdapters.DEFAULT_ADAPTERS;
-      }
-      sendResponse({ ok: true });
-    });
+    const before = settings.remoteAdapterUrl;
+    settings = cleanSettings(Object.assign({}, settings, msg.settings));
+    await EduDB.localSet({ eduSettings: settings });
+    if (settings.remoteAdapterUrl !== before) loadAdapters().catch(() => {});
+    pushState();
+    sendResponse({ ok: true, settings });
     return;
   }
 
   if (t === 'EDU_SCAN_ACTIVE') {
-    (async () => {
-      const [tb] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tb || !/^https?:/.test(tb.url || '')) { sendResponse({ ok: false, error: 'not-a-webpage' }); return; }
-      const platform = EduSocial.platformOf(tb.url);
-      if (platform) {
-        if (running) { sendResponse({ ok: false, error: 'run-active' }); return; }
-        if (!platform.scan) { sendResponse({ ok: false, error: 'linkedin' }); return; }
-        if (!settings.socialScan) { sendResponse({ ok: false, error: 'social-not-allowed' }); return; }
-        socialScan = { tabId: tb.id, own: !!msg.own };
-      }
-      if (msg.plan && !running) plan = EduPlanner.normalizePlan(msg.plan);
-      try {
-        await chrome.scripting.executeScript({ target: { tabId: tb.id }, files: ['planner.js', 'adapters.js', 'social.js', 'content.js'] });
-        sendResponse({ ok: true });
-      } catch (e) {
-        sendResponse({ ok: false, error: e && e.message });
-      }
-    })();
+    const [tb] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tb || !/^https?:/.test(tb.url || '')) { sendResponse({ ok: false, error: 'not-a-webpage' }); return; }
+    const platform = EduSocial.platformOf(tb.url);
+    if (platform && !platform.scan) { sendResponse({ ok: false, error: 'linkedin' }); return; }
+    if (platform && !settings.socialScan) { sendResponse({ ok: false, error: 'social-not-allowed' }); return; }
+    manualScans.set(tb.id, { plan: EduPlanner.normalizePlan(msg.plan) || plan || EduPlanner.normalizePlan({}), own: !!msg.own, social: !!platform });
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tb.id }, files: PAGE_FILES });
+      sendResponse({ ok: true });
+    } catch (e) {
+      manualScans.delete(tb.id);
+      sendResponse({ ok: false, error: (e && e.message) || 'unknown' });
+    }
     return;
   }
 
   if (t === 'EDU_DOH_VERIFY') {
-    dohVerify(msg.domain).then(out => {
-      if (msg.leadKey && !out.error) {
-        EduDB.get('leads', msg.leadKey).then(lead => {
-          if (lead) { lead.verify = out; EduDB.put('leads', lead); }
-        });
-      }
-      sendResponse(out);
-    });
+    const out = await dohVerify(msg.domain);
+    const lead = msg.leadKey && !out.error ? await EduDB.get('leads', msg.leadKey) : null;
+    if (lead) await EduDB.put('leads', Object.assign(lead, { verify: out }));
+    sendResponse(out);
     return;
   }
 
   if (t === 'EDU_LEAD_UPDATE') {
-    EduDB.get('leads', msg.key).then(lead => {
-      if (!lead) { sendResponse({ ok: false }); return; }
-      Object.assign(lead, msg.patch || {});
-      EduDB.put('leads', lead).then(() => sendResponse({ ok: true }));
-    });
+    const lead = await EduDB.get('leads', msg.key);
+    if (!lead) { sendResponse({ ok: false, error: 'gone' }); return; }
+    const patch = {};
+    ['stage', 'followUpAt', 'notes'].forEach(k => { if (msg.patch && k in msg.patch) patch[k] = String(msg.patch[k]); });
+    await EduDB.put('leads', Object.assign(lead, patch));
+    sendResponse({ ok: true });
     return;
   }
 
   if (t === 'EDU_LEAD_TRASH') {
-    EduDB.get('leads', msg.key).then(async lead => {
-      if (lead) {
-        await EduDB.put('trash', Object.assign({}, lead, { deletedAt: Date.now() }));
-        await EduDB.del('leads', msg.key);
-        leadCount = Math.max(0, leadCount - 1);
-      }
-      sendResponse({ ok: true });
-      pushState();
-    });
+    const lead = await EduDB.get('leads', msg.key);
+    if (lead) await trashLead(lead);
+    sendResponse({ ok: true });
+    pushState();
     return;
   }
 
   if (t === 'EDU_TRASH_RESTORE') {
-    EduDB.get('trash', msg.key).then(async item => {
-      if (item) {
-        const lead = Object.assign({}, item);
-        delete lead.deletedAt;
-        await EduDB.put('leads', lead);
-        await EduDB.del('trash', msg.key);
-        leadCount++;
-      }
-      sendResponse({ ok: true });
-      pushState();
-    });
+    const item = await EduDB.get('trash', msg.key);
+    if (item && dncMatch(item, await dncIndex())) { sendResponse({ ok: false, error: 'dnc' }); return; }
+    if (item) {
+      const lead = Object.assign({}, item);
+      delete lead.deletedAt;
+      await EduDB.put('leads', lead);
+      await EduDB.del('trash', msg.key);
+      leadCount++;
+    }
+    sendResponse({ ok: true });
+    pushState();
     return;
   }
 
   if (t === 'EDU_TRASH_PURGE') {
-    (msg.key ? EduDB.del('trash', msg.key) : EduDB.clear('trash')).then(() => sendResponse({ ok: true }));
+    await (msg.key ? EduDB.del('trash', msg.key) : EduDB.clear('trash'));
+    sendResponse({ ok: true });
     return;
   }
 
   if (t === 'EDU_DNC_ADD') {
-    const value = String(msg.value || '').trim().toLowerCase();
-    if (!value) { sendResponse({ ok: false }); return; }
-    EduDB.put('dnc_list', {
-      key: EduPlanner.djb2('dnc|' + value),
+    const value = String(msg.value || '').trim().toLowerCase().slice(0, 500);
+    if (!dncForm(value)) { sendResponse({ ok: false, error: 'empty' }); return; }
+    await EduDB.put('dnc_list', {
+      key: EduPlanner.djb2('dnc|' + dncForm(value)),
       value,
       reason: String(msg.reason || 'manual').slice(0, 120),
       addedAt: Date.now()
-    }).then(() => sendResponse({ ok: true }));
+    });
+    // Take the person out of the working list straight away as well.
+    const index = await dncIndex();
+    const hits = (await EduDB.getAll('leads')).filter(l => dncMatch(l, index));
+    for (const l of hits) await trashLead(l);
+    if (hits.length) notify({ type: 'EDU_LEADS_CHANGED' });
+    log('Added to Do-Not-Contact' + (hits.length ? ' — moved ' + hits.length + ' saved lead(s) to Trash' : ''), 'ok');
+    pushState();
+    sendResponse({ ok: true, moved: hits.length });
     return;
   }
 
   if (t === 'EDU_DNC_REMOVE') {
-    EduDB.del('dnc_list', msg.key).then(() => sendResponse({ ok: true }));
+    await EduDB.del('dnc_list', msg.key);
+    sendResponse({ ok: true });
     return;
   }
 

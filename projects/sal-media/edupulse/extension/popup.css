@@ -423,3 +423,5 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 5px; border: 2px solid var(--bg-app); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+#show-more { align-self: center; flex: none; margin: 4px 0; }

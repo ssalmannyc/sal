@@ -48,6 +48,7 @@
       req.onsuccess = () => {
         const db = req.result;
         db.onversionchange = () => { try { db.close(); } catch (e) {} dbPromise = null; };
+        db.onclose = () => { dbPromise = null; };   // closed by the browser: reopen on next use
         resolve(db);
       };
       req.onerror = () => { dbPromise = null; reject(req.error); };
@@ -133,6 +134,14 @@
       return reqProm(db.transaction(store).objectStore(store).count());
     },
 
+    // Keep only the newest `max` rows of a history store.
+    async prune(store, field, max) {
+      const rows = await this.getAll(store);
+      if (rows.length <= max) return;
+      rows.sort((a, b) => (b[field] || 0) - (a[field] || 0));
+      await this.bulkDel(store, rows.slice(max).map(r => r[STORES[store].keyPath]));
+    },
+
     // Append a log row and prune the store so it never grows unbounded.
     async addLog(entry) {
       const db = await open();
@@ -155,18 +164,42 @@
       return out;
     },
 
+    // Everything is checked first and written in one transaction, so a damaged
+    // file or a failed write leaves the current data exactly as it was.
     async importAll(data) {
       if (!data || data.__edupulse !== true) throw new Error('Not an EduPulse backup file');
-      let restored = 0;
-      for (const name of Object.keys(STORES)) {
-        if (!Array.isArray(data[name])) continue;
-        await this.clear(name);
-        // Autoincrement stores must not carry stale primary keys back in.
-        const rows = STORES[name].autoIncrement
-          ? data[name].map(r => { const c = Object.assign({}, r); delete c.id; return c; })
-          : data[name];
-        restored += await this.bulkPut(name, rows);
+      const names = Object.keys(STORES).filter(n => Array.isArray(data[n]));
+      if (!names.length) throw new Error('The backup file is empty');
+      const rows = {};
+      for (const name of names) {
+        const { keyPath, autoIncrement } = STORES[name];
+        rows[name] = data[name].map(r => {
+          if (!r || typeof r !== 'object' || Array.isArray(r)) throw new Error('The backup file is damaged (' + name + ')');
+          const c = Object.assign({}, r);
+          // Autoincrement stores must not carry stale primary keys back in.
+          if (autoIncrement) delete c[keyPath];
+          else if (typeof c[keyPath] !== 'string' || !c[keyPath]) throw new Error('The backup file is damaged (' + name + ')');
+          return c;
+        });
       }
+      // A run saved mid-flight comes back as paused, never as running.
+      (rows.checkpoints || []).forEach(c => { if (c.status === 'running') c.status = 'paused'; });
+      const db = await open();
+      const t = db.transaction(names, 'readwrite');
+      const done = txDone(t);
+      let restored = 0;
+      try {
+        for (const name of names) {
+          const s = t.objectStore(name);
+          s.clear();
+          rows[name].forEach(r => { s.put(r); restored++; });
+        }
+      } catch (e) {
+        try { t.abort(); } catch (e2) {}
+        await done.catch(() => {});
+        throw e;
+      }
+      await done;
       return restored;
     },
 

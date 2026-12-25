@@ -38,6 +38,17 @@ reports once → worker dedupes, checks DNC, scores, stores in IndexedDB →
 popup renders. Nothing ever leaves the machine except (a) optional BYOK plan
 expansion with **your** key and (b) optional DoH MX lookups — both off by default.
 
+## v1.4.0 — Reliability audit
+
+No new screens. Every file was reviewed and more than 30 problems were fixed; see
+`AUDIT.md`. The ones you will notice:
+
+- Editing the prompt and pressing **Start Run** now uses the new wording.
+- If Chrome stops the extension in the background, a run carries on by itself.
+  After a full browser restart it waits for you to press **Resume**.
+- Subjects, boards and places you type as your own chips are now matched.
+- Adding someone to Do-Not-Contact also moves their saved leads to Trash.
+
 ## v1.3.0 — Social
 
 EduPulse never asks for, reads or stores social passwords, cookies or tokens.
@@ -107,7 +118,7 @@ source. Up to 5 pages per site in request mode, otherwise one.
 - [ ] Compile the A-Level Chemistry preset → chips for board/subject/formats/exclusions appear and are editable (×, +add).
 - [ ] Start a run over 2–3 public directory URLs → Logs view shows pacing, per-domain gaps, and skip reasons; Leads fill in with scores.
 - [ ] Pause → Resume mid-run; close the popup mid-run and reopen → state reattaches.
-- [ ] Kill the worker (chrome://serviceworker-internals) mid-run → reopen popup → checkpoint pill shows; Resume continues from the same index.
+- [ ] Kill the worker (chrome://serviceworker-internals) mid-run → within about a minute, or when the popup opens, the run carries on from the same item.
 - [ ] Stage changes, follow-up dates and trash/restore survive popup reopen.
 - [ ] A lead with WhatsApp shows the wa.me action; Copy Pitch merges {{tokens}}.
 - [ ] CSV opens aligned in Excel (UTF-8, phones keep +, a name like `=cmd|x` stays text).

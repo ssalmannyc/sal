@@ -15,7 +15,7 @@
     { id: 'ib-myp',   label: 'IB MYP',        rx: /\bmyp\b/i },
     { id: 'ib-dp',    label: 'IB DP',         rx: /\bib\b|\bdp\b|international baccalaureate/i },
     { id: 'ap',       label: 'AP',            rx: /\bap\b|advanced placement/i },
-    { id: 'sat',      label: 'SAT/ACT',       rx: /\bsat\b|\bact prep\b/i },
+    { id: 'sat',      label: 'SAT/ACT',       rx: /\bSAT\b|\b[Ss]at (?:exam|prep|tutor|maths?|course)|\bsat\s*\/\s*act\b|\bact prep\b/ },
     { id: 'cambridge',label: 'Cambridge/CAIE',rx: /\bcaie\b|\bcie\b|cambridge/i },
     { id: 'edexcel',  label: 'Edexcel',       rx: /edexcel|pearson/i },
     { id: 'aqa',      label: 'AQA',           rx: /\baqa\b/i },
@@ -28,23 +28,25 @@
     { id: 'biology',     label: 'Biology',          rx: /biology|\bbio\b/i },
     { id: 'maths',       label: 'Mathematics',      rx: /math(ematic)?s?\b/i },
     { id: 'add-maths',   label: 'Additional Maths', rx: /add(itional)?[\s-]?maths?|further maths?/i },
-    { id: 'english',     label: 'English',          rx: /english( language| literature)?\b/i },
+    { id: 'english',     label: 'English',          rx: /(?<!\b(?:speaks?|speaking|fluent|in|good) )\benglish\b(?![\s-]*(?:medium|speak))/i },
     { id: 'cs',          label: 'Computer Science', rx: /computer science|computing|\bict\b|\bcs\b/i },
     { id: 'economics',   label: 'Economics',        rx: /economics|\becon\b/i },
     { id: 'accounting',  label: 'Accounting',       rx: /accounting|accounts\b/i },
     { id: 'business',    label: 'Business',         rx: /business( studies)?\b/i },
-    { id: 'urdu',        label: 'Urdu',             rx: /\burdu\b/i },
+    { id: 'urdu',        label: 'Urdu',             rx: /(?<!\b(?:speaks?|speaking|fluent|in) )\burdu\b(?![\s-]*(?:medium|speak))/i },
     { id: 'islamiat',    label: 'Islamiat',         rx: /islamiat|islamic studies/i },
     { id: 'pak-studies', label: 'Pakistan Studies', rx: /pak(istan)?[\s-]?studies/i },
     { id: 'history',     label: 'History',          rx: /history/i },
     { id: 'geography',   label: 'Geography',        rx: /geography/i },
     { id: 'psychology',  label: 'Psychology',       rx: /psychology/i },
     { id: 'sociology',   label: 'Sociology',        rx: /sociology/i },
-    { id: 'law',         label: 'Law',              rx: /\blaw\b/i },
+    { id: 'law',         label: 'Law',              rx: /(?<!\bin[\s-])\blaw\b/i },
     { id: 'statistics',  label: 'Statistics',       rx: /statistics|\bstats\b/i },
     { id: 'french',      label: 'French',           rx: /french/i },
     { id: 'spanish',     label: 'Spanish',          rx: /spanish/i },
-    { id: 'arabic',      label: 'Arabic',           rx: /arabic/i }
+    { id: 'arabic',      label: 'Arabic',           rx: /(?<!\b(?:speaks?|speaking|fluent|in) )\barabic\b(?![\s-]*(?:medium|speak))/i },
+    { id: 'german',      label: 'German',           rx: /\bgerman\b/i },
+    { id: 'science',     label: 'Science',          rx: /(?<!(?:computer|social|political) )\bsciences?\b/i }
   ];
 
   const FORMATS = [
@@ -64,10 +66,13 @@
     { id: 'uae',       label: 'UAE',        tz: 'UTC+4 (GST)',   currency: 'AED', city: 'Dubai',          classifieds: 'dubizzle.com',   rx: /\buae\b|dubai|abu dhabi|sharjah|emirates/i },
     { id: 'saudi',     label: 'Saudi Arabia', tz: 'UTC+3 (AST)', currency: 'SAR', city: 'Riyadh',  classifieds: 'expatriates.com',rx: /saudi|riyadh|jeddah|\bksa\b/i },
     { id: 'qatar',     label: 'Qatar',      tz: 'UTC+3 (AST)',   currency: 'QAR', city: 'Doha',           classifieds: 'qatarliving.com',rx: /qatar|doha/i },
+    { id: 'kuwait',    label: 'Kuwait',     tz: 'UTC+3 (AST)',   currency: 'KWD', city: 'Kuwait City',    classifieds: 'expatriates.com',rx: /\bkuwait\b/i },
+    { id: 'oman',      label: 'Oman',       tz: 'UTC+4 (GST)',   currency: 'OMR', city: 'Muscat',         classifieds: 'expatriates.com',rx: /\boman\b|\bmuscat\b/i },
+    { id: 'bahrain',   label: 'Bahrain',    tz: 'UTC+3 (AST)',   currency: 'BHD', city: 'Manama',         classifieds: 'expatriates.com',rx: /\bbahrain\b|\bmanama\b/i },
     { id: 'uk',        label: 'UK',         tz: 'UTC+0 (GMT)',   currency: 'GBP', city: 'London',         classifieds: 'gumtree.com',    rx: /\buk\b|united kingdom|london|britain|england/i },
     { id: 'usa',       label: 'USA',        tz: 'UTC-5 (EST)',   currency: 'USD', city: '',               classifieds: 'craigslist.org', rx: /\busa\b|\bu\.s\.?a?\.?\b|united states|america|new york|texas|california/i },
     { id: 'canada',    label: 'Canada',     tz: 'UTC-5 (EST)',   currency: 'CAD', city: 'Toronto',        classifieds: 'kijiji.ca',      rx: /canada|toronto|vancouver/i },
-    { id: 'india',     label: 'India',      tz: 'UTC+5:30 (IST)',currency: 'INR', city: 'Delhi',   classifieds: 'olx.in',         rx: /india|delhi|mumbai|bangalore/i },
+    { id: 'india',     label: 'India',      tz: 'UTC+5:30 (IST)',currency: 'INR', city: 'Delhi',   classifieds: 'olx.in',         rx: /\bindia\b|delhi|mumbai|bangalore/i },
     { id: 'bangladesh',label: 'Bangladesh', tz: 'UTC+6 (BST)',   currency: 'BDT', city: 'Dhaka',          classifieds: 'bikroy.com',     rx: /bangladesh|dhaka/i },
     { id: 'singapore', label: 'Singapore',  tz: 'UTC+8 (SGT)',   currency: 'SGD', city: 'Singapore',      classifieds: 'locanto.sg',     rx: /singapore/i },
     { id: 'malaysia',  label: 'Malaysia',   tz: 'UTC+8 (MYT)',   currency: 'MYR', city: 'Kuala Lumpur',   classifieds: 'mudah.my',       rx: /malaysia|kuala lumpur/i },
@@ -100,7 +105,7 @@
   // CIE/Edexcel style syllabus codes: 0450, 0620, 9701, 4024 …
   const CODE_RX = /\b(0[1-9]\d{2}|[4-9]\d{3})\b/g;
   const TARGET_RX = /\b(\d{1,4})\s*(?:leads|contacts|results|prospects|profiles)\b/i;
-  const EXCL_RX = /(?:skip|exclude|avoid|no|without|not)\s+((?:[a-z][a-z /&'-]*?)(?:ies|s|rs|es|\b)[a-z]*)/gi;
+  const EXCL_RX = /\b(skip|exclude|excluding|avoid|except|without|no)\s+([^.;:!?\n]{3,160})/gi;
 
   const PRESETS = [
     { label: 'A-Level Chemistry (global)', prompt: 'Find parents, schools and educators globally seeking 1-on-1 or online A-Level Chemistry tutors, group cohorts, tuition, video courses, notes or past papers; need email or WhatsApp; skip agencies; 50 leads' },
@@ -129,19 +134,141 @@
 
   function uniq(arr) { return [...new Set(arr.filter(Boolean))]; }
 
+  // ── Chips typed by hand or suggested by the optional AI planner ────────────
+  // "United Kingdom" becomes the known chip "uk"; anything unknown is kept as a
+  // custom chip that is matched as a whole word or phrase.
+  function resolveId(dict, value) {
+    const v = String(value || '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 60);
+    if (!v) return '';
+    const exact = dict.find(d => d.id === v || d.label.toLowerCase() === v || d.id === v.replace(/\s+/g, '-'));
+    if (exact) return exact.id;
+    const byRx = dict.filter(d => { const m = v.match(d.rx); return m && m[0].length >= v.length - 1; });
+    return byRx.length ? byRx[0].id : v;
+  }
+
+  const escRx = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  function phraseRx(phrase) {
+    const words = escRx(phrase).replace(/\s+/g, '[\\s-]+');
+    return new RegExp('(?<![\\p{L}\\p{N}])' + words + '(?![\\p{L}\\p{N}])', 'iu');
+  }
+
+  // Which of the plan's chips (known or custom) does this text mention? With no
+  // chips chosen, any known entry counts.
+  function tagIds(dict, ids, text) {
+    if (!ids || !ids.length) return matchDict(text, dict);
+    return ids.filter(id => {
+      const known = dict.find(d => d.id === id);
+      return (known ? known.rx : phraseRx(id)).test(text);
+    });
+  }
+
+  // A post is excluded when it mentions an excluded word, but not when the
+  // author is ruling it out too ("no agencies please").
+  function exclusionHit(text, exclusions) {
+    const t = String(text || '');
+    return (exclusions || []).find(x => {
+      const stem = escRx(String(x).trim()).replace(/ies$/i, '(?:y|ies)').replace(/([^s)])s$/i, '$1s?').replace(/\s+/g, '\\s+');
+      if (!stem) return false;
+      const rx = new RegExp('(?<![\\p{L}\\p{N}])' + stem + '(?![\\p{L}\\p{N}])', 'giu');
+      for (const m of t.matchAll(rx)) {
+        const before = t.slice(Math.max(0, m.index - 40), m.index).split(/[.!?\n]/).pop();
+        if (!/\b(?:no|not|non|without|skip|avoid|except|don'?t want)\b/i.test(before)) return true;
+      }
+      return false;
+    }) || '';
+  }
+
+  // ── Contacts written in text ───────────────────────────────────────────────
+  const EMAIL_TEXT_RX = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}/g;
+  // "name [at] site [dot] com", or "name at site dot com" with both words.
+  function decodeEmails(text) {
+    return String(text || '')
+      .replace(/[ \t]*[\[({][ \t]*(?:at|@)[ \t]*[\])}][ \t]*/gi, '@')
+      .replace(/[ \t]*[\[({][ \t]*(?:dot|\.)[ \t]*[\])}][ \t]*/gi, '.')
+      .replace(/([A-Za-z0-9._%+-]+)[ \t]+at[ \t]+([A-Za-z0-9-]+)[ \t]+dot[ \t]+([A-Za-z]{2,24})\b/gi, '$1@$2.$3');
+  }
+  function findEmails(text) {
+    return uniq((decodeEmails(text).match(EMAIL_TEXT_RX) || [])
+      .map(e => e.toLowerCase().replace(/^[.\-]+/, ''))
+      .filter(e => !/\.(?:png|jpe?g|gif|svg|webp|css|js|ico)$/.test(e)));
+  }
+
+  // Full number lengths, so digits that merely follow a number are not glued on.
+  const PHONE_LEN = { 971: 12, 92: 12, 44: 12, 966: 12, 974: 11, 965: 11, 968: 11, 973: 11, 91: 12, 880: 13, 65: 10, 61: 11, 1: 11 };
+  // Mobile numbers written the local way, by country: 050 123 4567 in the UAE.
+  const LOCAL_MOBILE = {
+    uae: ['971', /(?<![\d+])0(5\d)[ -]?(\d{3})[ -]?(\d{4})(?!\d)/g],
+    saudi: ['966', /(?<![\d+])0(5\d)[ -]?(\d{3})[ -]?(\d{4})(?!\d)/g],
+    pakistan: ['92', /(?<![\d+])0(3\d{2})[ -]?(\d{3})[ -]?(\d{4})(?!\d)/g],
+    uk: ['44', /(?<![\d+])0(7\d{3})[ -]?(\d{3})[ -]?(\d{3})(?!\d)/g]
+  };
+  function normPhone(p) {
+    let d = String(p || '').replace(/\(0\)/g, '').replace(/[^\d+]/g, '').replace(/^00/, '+').replace(/\D/g, '');
+    const cc = Object.keys(PHONE_LEN).sort((a, b) => b.length - a.length).find(c => d.startsWith(c));
+    if (cc && d.length > PHONE_LEN[cc]) d = d.slice(0, PHONE_LEN[cc]);
+    return d.length >= 8 && d.length <= 15 ? '+' + d : '';
+  }
+  function findPhones(text, region) {
+    const t = String(text || '').replace(/\(0\)/g, '').replace(/\u00a0/g, ' ');
+    const out = [];
+    for (const m of t.matchAll(/(?:wa\.me\/|whatsapp\.com\/send\/?\?phone=)\+?(\d{8,15})/gi)) out.push(normPhone(m[1]));
+    for (const m of t.matchAll(/(?<!\d)(?:\+|00)[1-9]\d{0,14}(?:[ .()-]{1,2}\d{2,}){0,6}/g)) out.push(normPhone(m[0]));
+    const local = LOCAL_MOBILE[region];
+    if (local) for (const m of t.matchAll(local[1])) out.push('+' + local[0] + m.slice(1).join(''));
+    return uniq(out);
+  }
+  function contactsIn(text, region) {
+    const phones = findPhones(text, region);
+    return { emails: findEmails(text), phones, whatsapp: /whats\s?app|\bwa\.me\b/i.test(text) ? phones[0] || '' : '' };
+  }
+
   // ── Plan compiler ──────────────────────────────────────────────────────────
+  const MONEY = '(?:aed|pkr|rs\\.?|inr|usd|gbp|sar|qar|kwd|omr|bhd|eur|dhs?|\\$|£|€|₹)';
+  function findCodes(text) {
+    const out = [];
+    for (const m of text.matchAll(CODE_RX)) {
+      const before = text.slice(Math.max(0, m.index - 16), m.index), after = text.slice(m.index + m[0].length, m.index + m[0].length + 14);
+      if (new RegExp('(?:' + MONEY + '|budget(?: of| is)?|under|upto|up to|[\\d,.+-])\\s*$', 'i').test(before)) continue;
+      if (new RegExp('^\\s*(?:' + MONEY + '|rupees|dirhams|riyals|dollars|pounds|per\\b|/|-?\\d|leads|contacts|results|prospects|profiles)', 'i').test(after)) continue;
+      out.push(m[0]);
+    }
+    return uniq(out);
+  }
+
+  const ALL_DICTS = () => [BOARDS, SUBJECTS, FORMATS, REGIONS, AUDIENCES, TOUCHPOINTS];
+  function findExclusions(text) {
+    const found = [];
+    for (const m of text.matchAll(EXCL_RX)) {
+      const weak = /^(?:no|without)$/i.test(m[1]);
+      const clause = m[2].split(/\b(?:need|needs|want|with|for|in|who|that|only|but|please|preferred|online)\b|\d/i)[0];
+      clause.split(/(,|\band\b|\bor\b|\/|&)/i).forEach((part, i, all) => {
+        if (i % 2) return;
+        const p = part.trim().toLowerCase().replace(/^(?:any|all|the|other)\s+/, '');
+        const afterComma = i > 0 && all[i - 1] === ',';
+        if (p.length < 3 || p.length > 32 || p.split(/\s+/).length > 3) return;
+        if ((weak || afterComma) && !/s$/.test(p)) return;
+        if (afterComma && ALL_DICTS().some(d => matchDict(p, d).length)) return;
+        found.push(p);
+      });
+    }
+    return uniq(found).slice(0, 12);
+  }
+
   function compilePlan(prompt) {
     const text = String(prompt || '').trim();
+    const exclusions = findExclusions(text);
+    // What the user rules out must not also be read as something they want.
+    const wanted = exclusions.reduce((t, x) => t.replace(new RegExp('(\\b(?:skip|exclude|excluding|avoid|except|without|no|and|or|,|/|&)\\s*(?:any|all|the|other)?\\s*)' + escRx(x), 'gi'), '$1'), text);
     const plan = {
       raw: text,
-      boards: matchDict(text, BOARDS),
-      subjects: matchDict(text, SUBJECTS),
-      codes: uniq((text.match(CODE_RX) || [])),
-      formats: matchDict(text, FORMATS),
-      regions: matchDict(text, REGIONS),
-      languages: matchDict(text, LANGS),
-      touchpoints: matchDict(text, TOUCHPOINTS),
-      exclusions: [],
+      boards: matchDict(wanted, BOARDS),
+      subjects: matchDict(wanted, SUBJECTS),
+      codes: findCodes(wanted),
+      formats: matchDict(wanted, FORMATS),
+      regions: matchDict(wanted, REGIONS),
+      languages: matchDict(wanted, LANGS),
+      touchpoints: matchDict(wanted, TOUCHPOINTS),
+      exclusions,
       targetCount: 50,
       createdAt: Date.now()
     };
@@ -149,24 +276,11 @@
     const tgt = text.match(TARGET_RX);
     if (tgt) plan.targetCount = Math.max(1, Math.min(2000, parseInt(tgt[1], 10)));
 
-    let m;
-    EXCL_RX.lastIndex = 0;
-    while ((m = EXCL_RX.exec(text)) !== null) {
-      m[1].split(/,| and | or /i).forEach(part => {
-        const p = part.trim().toLowerCase();
-        // Keep short, noun-like exclusions and the classic ones.
-        if (p && p.length >= 3 && p.length <= 32 && !/^(the|for|with|need|want)/.test(p)) {
-          plan.exclusions.push(p);
-        }
-      });
-    }
-    plan.exclusions = uniq(plan.exclusions).slice(0, 12);
-
     // A requirement with no explicit format means "any offering".
     if (!plan.formats.length) plan.formats = [];
     if (!plan.regions.length && /global|anywhere|any country/i.test(text)) plan.regions = ['global'];
 
-    plan.audience = audienceOf(text);
+    plan.audience = audienceOf(wanted);
     plan.planHash = hashPlan(plan);
     return plan;
   }
@@ -180,7 +294,11 @@
   // Plans saved by versions before 1.2.0 have no audience; derive it from the
   // stored prompt so a restored draft or checkpoint runs in the right mode.
   function normalizePlan(plan) {
-    if (!plan) return plan;
+    if (!plan || typeof plan !== 'object') return null;
+    ['boards', 'subjects', 'codes', 'formats', 'regions', 'touchpoints', 'exclusions'].forEach(k => {
+      if (!Array.isArray(plan[k])) plan[k] = [];
+    });
+    if (!(plan.targetCount >= 1)) plan.targetCount = 50;
     if (!Array.isArray(plan.audience)) {
       plan.audience = audienceOf(plan.raw || '');
       plan.planHash = hashPlan(plan);
@@ -260,10 +378,23 @@
 
   // Hide emails and phone numbers in text whose author may not be an adult.
   function maskContacts(text) {
-    return String(text || '')
-      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}/g, '[contact hidden]')
-      .replace(/[A-Za-z0-9._%+-]+\s*[\[(]\s*at\s*[\])]\s*[A-Za-z0-9-]+\s*[\[(]\s*dot\s*[\])]\s*[A-Za-z]{2,24}/gi, '[contact hidden]')
+    return decodeEmails(text)
+      .replace(EMAIL_TEXT_RX, '[contact hidden]')
+      .replace(/(?:https?:\/\/)?(?:api\.)?(?:wa\.me|whatsapp\.com)\/\S+/gi, '[contact hidden]')
       .replace(/(?:\+|\b)\d[\d\s().-]{6,17}\d\b/g, '[contact hidden]');
+  }
+
+  // Full dates such as "12 Nov 2023", "November 12, 2023" or "2023-11-12".
+  const MONTHS = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
+  function dateAge(text) {
+    const t = String(text || '');
+    let y, mo, d, m;
+    if ((m = t.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/))) { y = +m[1]; mo = +m[2] - 1; d = +m[3]; }
+    else if ((m = t.match(/\b(\d{1,2})(?:st|nd|rd|th)?[\s-]+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?[\s-]+(20\d{2})\b/i))) { d = +m[1]; mo = MONTHS.indexOf(m[2].toLowerCase()); y = +m[3]; }
+    else if ((m = t.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/i))) { mo = MONTHS.indexOf(m[1].toLowerCase()); d = +m[2]; y = +m[3]; }
+    else return null;
+    const age = Math.floor((Date.now() - new Date(y, mo, d).getTime()) / 86400000);
+    return age >= 0 ? age : null;      // a future date is an exam, not a post date
   }
 
   // Age in days from "3 days ago" style text; null when there is no date.
@@ -274,7 +405,8 @@
       const u = m[2].toLowerCase();
       return Math.round(n * (/^(mi|h)/.test(u) ? 0 : /^d/.test(u) ? 1 : /^w/.test(u) ? 7 : /^mo/.test(u) ? 30 : 365));
     }
-    return /\byesterday\b/i.test(text) ? 1 : null;
+    if (/\byesterday\b/i.test(text)) return 1;
+    return dateAge(text);
   }
 
   function hashPlan(plan) {
@@ -347,7 +479,8 @@
     if (!extra) return base;
     const merged = Object.assign({}, base);
     for (const k of ['boards', 'subjects', 'codes', 'formats', 'regions', 'exclusions', 'touchpoints']) {
-      merged[k] = uniq((base[k] || []).concat(extra[k] || []));
+      const dict = { boards: BOARDS, subjects: SUBJECTS, formats: FORMATS, regions: REGIONS, touchpoints: TOUCHPOINTS }[k];
+      merged[k] = uniq((base[k] || []).concat((extra[k] || []).map(v => (dict ? resolveId(dict, v) : v))));
     }
     if (extra.targetCount) merged.targetCount = extra.targetCount;
     merged.planHash = hashPlan(merged);
@@ -385,7 +518,9 @@
   function isJunkHost(hostname) {
     return !hostname || hostIn(hostname, JUNK_HOSTS) || JUNK_BRANDS.test(String(hostname).toLowerCase());
   }
-  function isSupplyHost(hostname) { return hostIn(hostname, SUPPLY_HOSTS); }
+  function isSupplyHost(hostname) {
+    return hostIn(hostname, SUPPLY_HOSTS) || /(^|\.)(?:superprof|preply|apprentus|tutorhunt)\.[a-z.]{2,6}$/i.test(String(hostname || ''));
+  }
 
   function isSearchHost(hostname) {
     const h = String(hostname || '').toLowerCase();
@@ -429,7 +564,8 @@
     const subject = plan.subjects.length ? labelOf(SUBJECTS, plan.subjects[0]) : '';
     const second = plan.subjects[1] ? labelOf(SUBJECTS, plan.subjects[1]) : '';
     const board = plan.boards.length ? labelOf(BOARDS, plan.boards[0]) : '';
-    const regions = REGIONS.filter(r => r.id !== 'global' && (plan.regions || []).includes(r.id)).slice(0, 3);
+    const regions = (plan.regions || []).filter(id => id !== 'global')
+      .map(id => REGIONS.find(r => r.id === id) || { id, label: id, city: '', classifieds: '', rx: phraseRx(id) }).slice(0, 3);
     if (!regions.length) regions.push({ id: 'global', label: '', city: '', classifieds: '' });
     const formats = plan.formats || [];
     const content = ['past-papers', 'notes', 'video-course'].filter(f => formats.includes(f)).map(f => labelOf(FORMATS, f).toLowerCase());
@@ -506,10 +642,31 @@
     return { queries, urls: urls.slice(0, 8) };
   }
 
+  // ── Outreach templates ─────────────────────────────────────────────────────
+  const DEFAULT_TEMPLATES = [
+    { id: 'trial', label: '1-on-1 Trial', body: 'Hi {{name}}, I teach {{board}} {{subject}} ({{format}}) and saw {{hook}}. I offer a free 30-minute trial lesson for students in {{region}}. Would this week or next suit you?', was: '1hhk79g' },
+    { id: 'group', label: 'Group Class', body: 'Hello {{name}}! I saw {{hook}}. Enrolment is open for my small-group {{board}} {{subject}} class ({{format}}), timed for the next exam session. Seats are limited. Shall I share the schedule for {{region}}?', was: '16prh73' },
+    { id: 'video', label: 'Video Course', body: 'Hi {{name}}, I saw {{hook}}. My complete {{board}} {{subject}} video course covers every syllabus point with worked examples. May I send you a free sample chapter?', was: 'w0ksbg' },
+    { id: 'papers', label: 'Past Papers', body: 'Hi {{name}}, I saw {{hook}}. I keep a solved {{board}} {{subject}} past-paper and marking-guide bundle with the latest sessions. Would you like the topic-wise index to check what it covers?', was: 'zlyvbe' },
+    { id: 'notes', label: 'Notes', body: 'Hello {{name}}! I saw {{hook}}. My concise {{board}} {{subject}} notes follow the current syllabus. May I send you a free unit so you can judge the quality?', was: 'qeefg2' }
+  ];
+  // `was` is the fingerprint of the previous default, so a template the user
+  // never edited picks up the better wording and an edited one is left alone.
+  function refreshTemplates(rows) {
+    const now = Date.now();
+    const clean = t => ({ id: t.id, label: t.label, body: t.body, updatedAt: now });
+    if (!rows || !rows.length) return DEFAULT_TEMPLATES.map(clean);
+    return rows.map(r => {
+      const d = DEFAULT_TEMPLATES.find(t => t.id === r.id);
+      return d && djb2(r.body || '') === d.was ? clean(d) : r;
+    });
+  }
+
   root.EduPlanner = {
     BOARDS, SUBJECTS, FORMATS, REGIONS, TOUCHPOINTS, LANGS, PRESETS,
     compilePlan, hashPlan, planSummary, expandWithByok, mergePlans,
-    labelOf, uniq, djb2, AUDIENCES, normalizePlan, isRequestMode,
+    labelOf, uniq, djb2, resolveId, tagIds, matchDict, exclusionHit, contactsIn, findEmails, findPhones, normPhone,
+    DEFAULT_TEMPLATES, refreshTemplates, AUDIENCES, normalizePlan, isRequestMode,
     classifyRequest, redactChild, maskContacts, looksLikeMinor, mentionsOwnChild, ageDays, isSupplyHost,
     SEARCH_ENGINES, isJunkHost, isSearchHost, decodeSearchLink, buildDiscoveryQueries
   };

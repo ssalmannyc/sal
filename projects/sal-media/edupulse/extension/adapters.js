@@ -75,7 +75,7 @@
     for (const [host, cfg] of Object.entries(base)) merged[host] = Object.assign({}, cfg);
     if (remote && typeof remote === 'object') {
       for (const [host, raw] of Object.entries(remote)) {
-        if (typeof host !== 'string' || host.length > 100) continue;
+        if (!/^[a-z0-9.-]{1,100}$/i.test(host)) continue;
         const clean = sanitizeAdapter(raw);
         if (clean) merged[host] = Object.assign({}, merged[host] || base.generic, clean);
       }
@@ -88,7 +88,7 @@
     let best = null, bestLen = 0;
     for (const key of Object.keys(adapters)) {
       if (key === 'generic') continue;
-      if (host === key || host.endsWith('.' + key) || host.includes(key)) {
+      if (host === key || host.endsWith('.' + key) || (!key.includes('.') && host.split('.').includes(key))) {
         if (key.length > bestLen) { best = key; bestLen = key.length; }
       }
     }
@@ -102,16 +102,20 @@
 
   async function loadRemote(url, localGet, localSet) {
     if (!url || !/^https:\/\//i.test(url)) return null;
+    let cached = null;
     try {
-      const cached = await localGet(REMOTE_CACHE_KEY, null);
+      cached = await localGet(REMOTE_CACHE_KEY, null);
       if (cached && cached.url === url && Date.now() - cached.at < REMOTE_TTL) return cached.cfg;
-      const res = await fetch(url, { headers: { accept: 'application/json' } });
+      const stop = new AbortController();
+      const timer = setTimeout(() => stop.abort(), 8000);
+      const res = await fetch(url, { headers: { accept: 'application/json' }, signal: stop.signal }).finally(() => clearTimeout(timer));
       if (!res.ok) return cached && cached.url === url ? cached.cfg : null;
       const cfg = await res.json();
       await localSet({ [REMOTE_CACHE_KEY]: { url, at: Date.now(), cfg } });
       return cfg;
     } catch (e) {
-      return null;
+      // Offline or a bad reply: the last good copy beats none.
+      return cached && cached.url === url ? cached.cfg : null;
     }
   }
 

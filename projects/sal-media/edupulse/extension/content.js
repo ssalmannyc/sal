@@ -10,17 +10,15 @@
 
   // Re-injection on the same document just re-runs the pass; guard against
   // two passes racing in the same tick.
-  if (window.__eduPulseBusy) return;
-  window.__eduPulseBusy = true;
+  // A time limit, so a page is never locked out if the worker did not answer.
+  if (Date.now() - (window.__eduPulseBusy || 0) < 20000) return;
+  window.__eduPulseBusy = Date.now();
 
   const MAX_TEXT = 400000;
   const MAX_LEADS_PER_PAGE = 20;
 
-  const EMAIL_RX = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}/g;
-  const OBFUS_RX = /([A-Za-z0-9._%+-]+)\s*(?:\[|\()?\s*(?:at|@)\s*(?:\]|\))?\s*([A-Za-z0-9-]+)\s*(?:\[|\()?\s*(?:dot|\.)\s*(?:\]|\))?\s*([A-Za-z]{2,24})/gi;
-  const PHONE_RX = /(?:\+|00)[1-9][\d\s().-]{7,17}\d/g;
   const URGENT_RX = /\burgent(ly)?\b|\basap\b|immediately|right away|this week/i;
-  const EXAM_RX = /\b(?:may\s*\/?\s*june|oct(?:ober)?\s*\/?\s*nov(?:ember)?|jan(?:uary)?|feb\/?march)\s*(?:20\d{2})?\s*(?:session|exams?|series)?\b|exams? (?:in|start|coming|next)|mock exams?/i;
+  const EXAM_RX = /\b(?:may\s*\/?\s*june|oct(?:ober)?\s*\/?\s*nov(?:ember)?|feb(?:ruary)?\s*\/\s*mar(?:ch)?)\b|\b(?:january|june|november|march)\s+(?:20\d{2}\s+)?(?:session|exams?|series)\b|exams? (?:in|start|coming|next)|mock exams?/i;
   const DEMAND_RX = /looking for|need(?:ed)?\b|required?\b|wanted\b|hiring|searching for|seeking|anyone (?:know|teach)|recommend(?: me)? a/i;
   const GAP_RX = {
     notes: /(?:need|looking for|where.{0,20}find|share|anyone have).{0,40}\bnotes\b/i,
@@ -42,15 +40,14 @@
     const roots = [document];
     const seen = new Set();
     const pushShadow = (node) => {
-      const walker = node.createTreeWalker
-        ? node.createTreeWalker(node.body || node, NodeFilter.SHOW_ELEMENT)
-        : null;
-      if (!walker) return;
+      const doc = node.nodeType === 9 ? node : node.ownerDocument;
+      const walker = doc.createTreeWalker(node.body || node, NodeFilter.SHOW_ELEMENT);
       let el = walker.currentNode;
       while (el) {
         if (el.shadowRoot && !seen.has(el.shadowRoot)) {
           seen.add(el.shadowRoot);
           roots.push(el.shadowRoot);
+          pushShadow(el.shadowRoot);        // components nested inside components
         }
         el = walker.nextNode();
       }
@@ -70,6 +67,8 @@
   function textOf(root) {
     try {
       const body = root.body || root;
+      // A shadow root has no innerText, and its textContent includes styles.
+      if (body.nodeType === 11) return [...body.children].filter(c => !/^(?:STYLE|SCRIPT|TEMPLATE)$/.test(c.tagName)).map(c => c.innerText || '').join('\n');
       return (body.innerText || body.textContent || '');
     } catch (e) { return ''; }
   }
@@ -98,14 +97,6 @@
   }
 
   // ── Normalizers ────────────────────────────────────────────────────────────
-  function normEmail(e) { return String(e || '').trim().toLowerCase().replace(/[.,;:]+$/, ''); }
-
-  function normPhone(p) {
-    const digits = String(p || '').replace(/[^\d+]/g, '').replace(/^00/, '+');
-    const len = digits.replace(/\D/g, '').length;
-    return (len >= 8 && len <= 15) ? digits : '';
-  }
-
   function socialOf(href) {
     try {
       const u = new URL(href, location.href);
@@ -130,6 +121,9 @@
     return '';
   }
 
+  const normPhone = p => self.EduPlanner.normPhone(p);
+  const normEmail = e => String(e || '').trim().toLowerCase().replace(/[.,;:]+$/, '');
+
   function snippetAround(text, needle, span) {
     const i = text.toLowerCase().indexOf(String(needle).toLowerCase());
     if (i < 0) return '';
@@ -140,16 +134,10 @@
   // ── Signals against the active Run Plan ────────────────────────────────────
   function tagSignals(text, plan, P) {
     const sig = { boards: [], subjects: [], codes: [], formats: [], urgency: [], gaps: [], demand: false };
-    const scan = (dict, planIds, into) => {
-      for (const d of dict) {
-        const relevant = !planIds.length || planIds.includes(d.id);
-        if (relevant && d.rx.test(text)) into.push(d.id);
-      }
-    };
-    scan(P.BOARDS, plan.boards || [], sig.boards);
-    scan(P.SUBJECTS, plan.subjects || [], sig.subjects);
-    scan(P.FORMATS, plan.formats || [], sig.formats);
-    (plan.codes || []).forEach(code => { if (text.includes(code)) sig.codes.push(code); });
+    sig.boards = P.tagIds(P.BOARDS, plan.boards, text);
+    sig.subjects = P.tagIds(P.SUBJECTS, plan.subjects, text);
+    sig.formats = P.tagIds(P.FORMATS, plan.formats, text);
+    sig.codes = (plan.codes || []).filter(code => new RegExp('(?<!\\d)' + code.replace(/\D/g, '') + '(?!\\d)').test(text) && /\d/.test(code));
     if (URGENT_RX.test(text)) sig.urgency.push('urgent-words');
     if (EXAM_RX.test(text)) sig.urgency.push('exam-window');
     for (const [gap, rx] of Object.entries(GAP_RX)) if (rx.test(text)) sig.gaps.push(gap);
@@ -157,11 +145,12 @@
     return sig;
   }
 
-  function regionGuess(text, P) {
-    for (const r of P.REGIONS) {
-      if (r.id !== 'global' && r.rx.test(text.slice(0, 20000))) return r.id;
-    }
-    return '';
+  // The countries the user asked for win over any other country a page lists.
+  function regionGuess(text, P, plan) {
+    const t = text.slice(0, 20000);
+    const wanted = ((plan && plan.regions) || []).filter(r => r !== 'global');
+    return (wanted.length && P.tagIds(P.REGIONS, wanted, t)[0]) ||
+      P.matchDict(t, P.REGIONS).filter(r => r !== 'global')[0] || '';
   }
 
   // ── Search-page harvest mode ───────────────────────────────────────────────
@@ -197,7 +186,8 @@
   }
 
   // ── Contacts inside one scope (a page or a single post) ────────────────────
-  function gatherContacts(anchors, scanText, withSocial) {
+  function gatherContacts(anchors, scanText, withSocial, region) {
+    const P = self.EduPlanner;
     const contacts = new Map(); // id -> {type, value, sourceTag, extra}
     const addContact = (type, value, sourceTag, extra) => {
       if (!value) return;
@@ -217,13 +207,10 @@
         }
       }
     });
-    (scanText.match(EMAIL_RX) || []).forEach(e => addContact('email', normEmail(e), 'on-page'));
-    let om;
-    OBFUS_RX.lastIndex = 0;
-    while ((om = OBFUS_RX.exec(scanText)) !== null) {
-      addContact('email', normEmail(om[1] + '@' + om[2] + '.' + om[3]), 'on-page');
-    }
-    (scanText.match(PHONE_RX) || []).forEach(p => addContact('phone', normPhone(p), 'on-page'));
+    const c = P.contactsIn(scanText, region);
+    c.emails.forEach(e => addContact('email', e, 'on-page'));
+    if (c.whatsapp) addContact('whatsapp', c.whatsapp, 'on-page');
+    c.phones.forEach(p => addContact('phone', p, 'on-page'));
     return contacts;
   }
 
@@ -269,18 +256,27 @@
     return cur;
   }
 
+  const TOPIC_RX = /tutor|teach|tuition|coach|instructor|notes|paper|scheme|guide|course|lecture/i;
+
   function findPosts(roots, plan, adapter, P) {
-    const cardSel = (adapter.cards || []).join(', ');
+    // A remote config can carry a selector this browser rejects; skip only that.
+    const cardSel = (adapter.cards || []).filter(sel => { try { document.createElement('i').matches(sel); return true; } catch (e) { return false; } }).join(', ');
     const posts = [];
     roots.forEach(r => {
       const hits = [];
       const els = [...r.querySelectorAll('article, [role="article"], li, tr, td, section, div, p, h1, h2, h3, h4, a, span')].slice(0, 15000);
       els.forEach(el => {
-        const len = (el.textContent || '').length;
-        if (len < 15 || len > POST_MAX || el.closest('nav, footer, header, script, style, form')) return;
+        const raw = el.textContent || '';
+        if (raw.length < 15 || raw.length > POST_MAX || !TOPIC_RX.test(raw)) return;
+        if (el.closest('nav, footer, header, script, style')) return;
+        // Skip real forms, but not sites that wrap the whole page in one.
+        const form = el.closest('form');
+        if (form && form.querySelector('textarea, input:not([type="hidden"])') && (form.textContent || '').length < POST_MAX) return;
         if (P.classifyRequest(blockText(el), plan).kind !== 'none') hits.push(el);
       });
-      const deepest = hits.filter(h => !hits.some(o => o !== h && h.contains(o)));
+      const outer = new Set();
+      hits.forEach(h => { for (let p = h.parentElement; p && !outer.has(p); p = p.parentElement) outer.add(p); });
+      const deepest = hits.filter(h => !outer.has(h));
       deepest.forEach(h => {
         const post = growToPost(h, cardSel, deepest);
         if (posts.some(p => p === post || p.contains(post))) return;
@@ -315,7 +311,6 @@
     const skippedPosts = { supply: 0, minors: 0, jobs: 0, old: 0, offtopic: 0 };
     const context = document.title + ' ' + location.href.replace(/[-_/+.]|%20/g, ' ');
     const regions = (plan.regions || []).filter(r => r !== 'global');
-    const planRegionHit = txt => regions.find(id => (P.REGIONS.find(r => r.id === id) || { rx: /$^/ }).rx.test(txt)) || '';
     const hiring = (plan.audience || []).includes('schools');
     const leads = [];
     const posts = findPosts(roots, plan, adapter, P);
@@ -331,12 +326,14 @@
 
       const signals = tagSignals(text, plan, P);
       const topic = signals.subjects.length ? signals : tagSignals(context, plan, P);
-      if ((plan.subjects || []).length && !topic.subjects.length) { skippedPosts.offtopic++; return; }
+      // The page title may supply the subject, unless the post names another one.
+      const otherSubject = !signals.subjects.length && P.matchDict(text, P.SUBJECTS).length > 0;
+      if ((plan.subjects || []).length && (!topic.subjects.length || otherSubject)) { skippedPosts.offtopic++; return; }
       signals.subjects = topic.subjects;
       if (!signals.boards.length) signals.boards = tagSignals(context, plan, P).boards;
       signals.demand = true;
 
-      const region = planRegionHit(text) || regionGuess(text, P) || planRegionHit(context) || regionGuess(context, P);
+      const region = regionGuess(text, P, plan) || regionGuess(context, P, plan);
       if (regions.length && region && !regions.includes(region)) { skippedPosts.offtopic++; return; }
 
       const age = postAge(post, posts.length === 1, P);
@@ -344,7 +341,7 @@
 
       // Contacts only from inside the post, and only when an adult wrote it.
       const adult = c.who === 'parent' || c.who === 'school';
-      const found = adult ? [...gatherContacts([...post.querySelectorAll('a[href]')], text, false).values()] : [];
+      const found = adult ? [...gatherContacts([...post.querySelectorAll('a[href]')], text, false, region).values()] : [];
       const first = type => (found.find(x => x.type === type) || {});
       const lead1 = first('email').value ? first('email') : first('whatsapp').value ? first('whatsapp') : first('phone');
       const heading = post.querySelector('h1, h2, h3, h4');
@@ -360,11 +357,28 @@
         social: '', socialPlatform: '', socialUrl: '',
         sourceTag: lead1.sourceTag || 'post-link',
         snippet: clean.slice(0, 280), lang, dir, region, signals,
-        excluded: (plan.exclusions || []).find(x => text.toLowerCase().includes(x)) || '',
+        excluded: P.exclusionHit(text, plan.exclusions),
         foundAt: Date.now()
       });
     });
     return { leads, skippedPosts, title: document.title.slice(0, 200) };
+  }
+
+  // ── Walls ─────────────────────────────────────────────────────────────────
+  function httpBlocked() {
+    try {
+      const nav = performance.getEntriesByType('navigation')[0];
+      return nav && [403, 429, 503].includes(nav.responseStatus) ? nav.responseStatus : 0;
+    } catch (e) { return 0; }
+  }
+  // Real block and login pages are short. Long pages that merely mention
+  // reCAPTCHA or carry a sign-up banner are ordinary pages.
+  function wallReason(text, hasPassword) {
+    const t = text.replace(/[^.\n]*protected by recaptcha[^.\n]*/gi, ' ').trim();
+    if (t.length > 3000) return null;
+    if (BLOCK_RX.test(t)) return { blocked: true, reason: 'block-page' };
+    if (hasPassword || LOGIN_RX.test(t)) return { skipped: true, reason: 'login-walled' };
+    return null;
   }
 
   // ── Main pass ──────────────────────────────────────────────────────────────
@@ -377,6 +391,8 @@
         : { skipped: true, reason: 'social-not-allowed' };
     }
     const A = self.EduAdapters;
+    const status = httpBlocked();
+    if (status) return { blocked: true, reason: 'http-' + status };
 
     if (P.isSearchHost(location.hostname)) {
       const roots0 = collectRoots();
@@ -393,12 +409,9 @@
 
     // Hard stops first: never read blocked or login-walled surfaces.
     const hasPassword = roots.some(r => { try { return !!r.querySelector('input[type="password"]'); } catch (e) { return false; } });
-    if (BLOCK_RX.test(text.slice(0, 6000))) {
-      return { blocked: true, reason: 'block-page' };
-    }
-    if ((hasPassword && text.length < 4000) || LOGIN_RX.test(text.slice(0, 6000))) {
-      return { skipped: true, reason: 'login-walled' };
-    }
+    const requestMode = P.isRequestMode(plan);
+    const wall = wallReason(text, hasPassword);
+    if (wall && !requestMode) return wall;
 
     const adapter = A.matchAdapter(adapters || A.DEFAULT_ADAPTERS, location.hostname);
     const pageName = queryFirstText(roots, adapter.name) || document.title.trim().slice(0, 120);
@@ -406,7 +419,11 @@
     const lang = (document.documentElement.getAttribute('lang') || '').slice(0, 10);
     const dir = (document.documentElement.getAttribute('dir') || '').slice(0, 3);
 
-    if (P.isRequestMode(plan)) return extractRequests(plan, roots, adapter, P, lang, dir);
+    if (requestMode) {
+      const out = extractRequests(plan, roots, adapter, P, lang, dir);
+      // Posts shown to everyone are fine to read; otherwise report the wall.
+      return !out.leads.length && wall ? wall : out;
+    }
 
     // Prefer adapter-scoped contact blocks for text scanning.
     let scanText = '';
@@ -417,40 +434,41 @@
     });
     scanText = (scanText.trim() ? scanText + '\n' + text : text).slice(0, MAX_TEXT);
 
-    const contacts = gatherContacts(anchors, scanText, true);
-
     const signals = tagSignals(text, plan, P);
-    const region = regionGuess(text, P);
+    const region = regionGuess(text, P, plan);
+    const contacts = gatherContacts(anchors, scanText, true, region);
 
     // Exclusion words anywhere prominent => tag, let the worker decide.
-    const exclHit = (plan.exclusions || []).find(x => text.toLowerCase().includes(x));
+    const exclHit = P.exclusionHit(text, plan.exclusions);
 
-    // Assemble candidate leads: one per distinct primary contact.
+    // One page is one organisation: its first email, phone, WhatsApp and social
+    // handle make one lead. Further email addresses become leads of their own.
+    const of = type => [...contacts.values()].filter(c => c.type === type);
+    const [emails, phones, whatsapps, socials] = ['email', 'phone', 'whatsapp', 'social'].map(of);
     const leads = [];
-    for (const c of contacts.values()) {
-      if (!c.value) continue;
-      if (leads.length >= MAX_LEADS_PER_PAGE) break;
-      const lead = {
+    const makeLead = (email, phone, wa, soc) => {
+      const main = email || wa || phone || soc;
+      leads.push({
         name: pageName || location.hostname,
         role: pageRole,
         url: location.href.split('#')[0].slice(0, 500),
         domain: location.hostname.replace(/^www\./, ''),
         website: location.origin,
-        email: c.type === 'email' ? c.value : '',
-        phone: c.type === 'phone' ? c.value : '',
-        whatsapp: c.type === 'whatsapp' ? c.value : '',
-        social: c.type === 'social' ? c.value : '',
-        socialPlatform: c.platform || '',
-        socialUrl: c.url || '',
-        sourceTag: c.type === 'email' && ROLE_EMAIL_RX.test(c.value) ? 'role' : c.sourceTag,
-        snippet: snippetAround(text, c.value, 90) || text.slice(0, 180).replace(/\s+/g, ' ').trim(),
-        lang, dir, region,
-        signals,
-        excluded: exclHit || '',
+        email: email ? email.value : '', phone: phone ? phone.value : '',
+        whatsapp: wa ? wa.value : '', social: soc ? soc.value : '',
+        socialPlatform: soc ? soc.platform || '' : '', socialUrl: soc ? soc.url || '' : '',
+        sourceTag: email && ROLE_EMAIL_RX.test(email.value) ? 'role' : main.sourceTag,
+        snippet: snippetAround(text, main.value, 90) || text.slice(0, 180).replace(/\s+/g, ' ').trim(),
+        lang, dir, region, signals,
+        excluded: exclHit,
         foundAt: Date.now()
-      };
-      leads.push(lead);
-    }
+      });
+    };
+    if (contacts.size) makeLead(emails[0], phones[0], whatsapps[0], socials[0]);
+    emails.slice(1, MAX_LEADS_PER_PAGE).forEach(e => makeLead(e));
+    // More than three numbers is a directory, not one business: keep them all.
+    const numbers = phones.filter(p => !whatsapps.some(w => w.value === p.value));
+    if (numbers.length > 3) numbers.slice(1, MAX_LEADS_PER_PAGE - leads.length + 1).forEach(p => makeLead(null, p));
 
     // A page with strong demand signals but no public contact is still a
     // signal worth keeping (website-only touchpoint).
@@ -489,9 +507,9 @@
       payload.type = 'EDU_PAGE_RESULT';
       payload.url = location.href.split('#')[0].slice(0, 500);
       try { chrome.runtime.sendMessage(payload).catch(() => {}); } catch (e) {}
-      window.__eduPulseBusy = false;
+      window.__eduPulseBusy = 0;
     });
   } catch (e) {
-    window.__eduPulseBusy = false;
+    window.__eduPulseBusy = 0;
   }
 })();

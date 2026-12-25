@@ -69,7 +69,10 @@
     } catch (e) { return false; }
   }
 
-  const bare = url => String(url || '').trim().toLowerCase().replace(/^https?:\/\/(?:www\.|m\.|web\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+  // facebook.com/profile.php?id=1 is only meaningful with its id.
+  const bare = url => String(url || '').trim()
+    .replace(/(\/profile\.php)\?(?:[^#]*&)?id=(\d+)[^#]*/i, '$1/$2').toLowerCase()
+    .replace(/^https?:\/\/(?:www\.|m\.|web\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
   function isOwnUrl(url, ownLink) {
     const own = bare(ownLink), cur = bare(url);
     return !!own && own.includes('/') && (cur === own || cur.startsWith(own + '/'));
@@ -80,7 +83,7 @@
     if (!v) return '';
     const url = /^https?:\/\//i.test(v) ? v : 'https://' + v;
     const p = platformOf(url);
-    return p && p.id === platform.id && bare(url).includes('/') ? url.replace(/^http:/i, 'https:').replace(/[?#].*$/, '') : null;
+    return p && p.id === platform.id && bare(url).includes('/') ? url.replace(/^http:/i, 'https:').replace(/#.*$/, '').replace(/\?.*$/, m => { const id = /profile\.php/i.test(url) && m.match(/[?&]id=(\d+)/); return id ? '?id=' + id[1] : ''; }) : null;
   }
 
   function buildSearches(platform, plan, P) {
@@ -105,8 +108,6 @@
   }
 
   // ── One piece of text → one lead ───────────────────────────────────────────
-  const EMAIL_RX = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}/;
-  const PHONE_RX = /(?:\+|00)[1-9][\d\s().-]{7,17}\d/;
   const URGENT_RX = /\burgent(?:ly)?\b|\basap\b|immediately|right away|this week/i;
   const EXAM_RX = /\b(?:may\s*\/?\s*june|oct(?:ober)?\s*\/?\s*nov(?:ember)?)\b|exams? (?:in|start|coming|next)|mock exams?/i;
   // Short questions people leave under your own posts.
@@ -132,20 +133,21 @@
     }
     if (who === 'unclear' && P.mentionsOwnChild(text)) who = 'parent';
 
-    const all = (dict, t) => dict.filter(d => d.rx.test(t)).map(d => d.id);
+    // Everything known, plus any custom chips from the plan.
+    const all = (dict, t, ids) => P.uniq(P.tagIds(dict, ids, t).concat(P.matchDict(t, dict)));
     const context = String(opts.context || '');
     const signals = {
-      boards: all(P.BOARDS, text), subjects: all(P.SUBJECTS, text), formats: all(P.FORMATS, text),
+      boards: all(P.BOARDS, text, plan.boards), subjects: all(P.SUBJECTS, text, plan.subjects), formats: all(P.FORMATS, text, plan.formats),
       codes: (plan.codes || []).filter(x => text.includes(x)), urgency: [], gaps: [], demand: true
     };
     if (URGENT_RX.test(text)) signals.urgency.push('urgent-words');
     if (EXAM_RX.test(text)) signals.urgency.push('exam-window');
-    const regionIn = t => (P.REGIONS.find(r => r.id !== 'global' && r.rx.test(t)) || {}).id || '';
+    const regionIn = t => all(P.REGIONS, t, plan.regions).filter(r => r !== 'global')[0] || '';
     const region = regionIn(text) || regionIn(context);
     const wanted = (plan.regions || []).filter(r => r !== 'global');
 
     if (!opts.manual && !opts.own) {
-      const subjects = signals.subjects.length ? signals.subjects : all(P.SUBJECTS, context);
+      const subjects = signals.subjects.length ? signals.subjects : all(P.SUBJECTS, context, plan.subjects);
       if ((plan.subjects || []).length && !subjects.some(s => plan.subjects.includes(s))) return { skip: 'offtopic' };
       if (wanted.length && region && !wanted.includes(region)) return { skip: 'offtopic' };
       signals.subjects = subjects;
@@ -154,7 +156,7 @@
     const adult = (who === 'parent' || who === 'school') && !opts.privateGroup;
     const flat = P.redactChild(text).replace(/\s+/g, ' ').trim();
     const clean = adult ? flat : P.maskContacts(flat);
-    const phone = adult ? ((text.match(PHONE_RX) || [''])[0]).replace(/[^\d+]/g, '').replace(/^00/, '+') : '';
+    const found = adult ? P.contactsIn(text, region) : { emails: [], phones: [], whatsapp: '' };
     const platform = platformOf(url);
     let host = '', origin = '';
     try { const u = new URL(url); host = u.hostname.replace(/^www\./, ''); origin = u.origin; } catch (e) {}
@@ -164,11 +166,11 @@
         postId: P.djb2((opts.author || '') + '|' + flat.slice(0, 400).toLowerCase() + (inquiry ? '|' + url : '')),
         ageDays: typeof opts.ageDays === 'number' ? opts.ageDays : null,
         name: clean.slice(0, 100), role: '', url: String(url || '').slice(0, 500), domain: host, website: origin,
-        email: adult ? ((text.match(EMAIL_RX) || [''])[0]).toLowerCase() : '', phone, whatsapp: /whats\s?app/i.test(text) ? phone : '',
+        email: found.emails[0] || '', phone: found.phones[0] || '', whatsapp: found.whatsapp,
         social: '', socialPlatform: platform ? platform.id : '', socialUrl: '',
         sourceTag: opts.manual ? 'saved by you' : platform ? platform.label : 'post-link',
         snippet: clean.slice(0, 280), lang: '', dir: '', region, signals,
-        excluded: opts.manual ? '' : (plan.exclusions || []).find(x => text.toLowerCase().includes(x)) || '',
+        excluded: opts.manual ? '' : P.exclusionHit(text, plan.exclusions),
         foundAt: Date.now()
       }
     };
