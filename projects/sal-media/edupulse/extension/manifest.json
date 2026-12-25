@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "EduPulse — Tutoring & Course Demand Finder",
+  "version": "1.0.0",
+  "description": "Turn one plain-English requirement into a Run Plan, then organize publicly visible tutoring, tuition and course demand signals from pages you open. 100% client-side, zero backend.",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "tabs",
+    "scripting",
+    "clipboardWrite",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "EduPulse"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

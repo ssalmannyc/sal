@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>EduPulse</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<div class="app">
+
+  <!-- ═══ STICKY TOP BAR ═══ -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">
+        <svg viewBox="0 0 24 24"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>
+      </span>
+      EduPulse
+    </div>
+    <span class="planbadge empty" id="plan-badge" title="Active Run Plan">No plan yet</span>
+    <span class="cp-pill" id="cp-pill" title="Resumable checkpoint saved">⚑ checkpoint</span>
+    <div class="runctl">
+      <span class="counter" id="counter"><b id="count-session">0</b>/<span id="count-cap">60</span> · day <b id="count-daily">0</b></span>
+      <button class="rbtn primary" id="run-btn" title="Start the compiled Run Plan">Run</button>
+      <button class="rbtn" id="pause-btn" disabled>Pause</button>
+      <button class="rbtn" id="resume-btn" disabled>Resume</button>
+      <button class="rbtn danger" id="stop-btn" disabled>Stop</button>
+    </div>
+    <button class="iconbtn" id="settings-btn" title="Settings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5h.1a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
+  </header>
+
+  <div class="shell">
+
+    <!-- ═══ SLIM LEFT RAIL ═══ -->
+    <nav class="rail">
+      <button class="railbtn active" id="nav-plan" data-view="plan">
+        <svg viewBox="0 0 24 24"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
+        Plan
+      </button>
+      <button class="railbtn" id="nav-leads" data-view="leads">
+        <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        Leads
+      </button>
+      <button class="railbtn" id="nav-signals" data-view="signals">
+        <svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+        Signals
+      </button>
+      <button class="railbtn" id="nav-logs" data-view="logs">
+        <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>
+        Logs
+      </button>
+      <button class="railbtn" id="nav-trash" data-view="trash">
+        <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+        Trash
+      </button>
+      <div class="spacer"></div>
+      <button class="railbtn" id="theme-btn" title="Toggle light / dark">
+        <svg viewBox="0 0 24 24" id="theme-icon"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+        Theme
+      </button>
+    </nav>
+
+    <!-- ═══ MAIN ═══ -->
+    <main class="main">
+
+      <!-- ── PLAN VIEW ── -->
+      <section class="view active" id="view-plan">
+        <div class="plan-scroll">
+          <div class="sec-label">What are you looking for?</div>
+          <textarea class="composer" id="prompt-box" dir="auto"
+            placeholder="e.g. Find parents, schools, and educators globally seeking 1-on-1 or online A-Level Chemistry tutors, group cohorts, tuition, video courses, notes, or past papers; skip agencies; 50 leads"></textarea>
+          <div class="preset-row" id="preset-row"></div>
+          <div class="compile-row">
+            <button class="btn" id="compile-btn">Compile Run Plan</button>
+            <span class="byok-note" id="byok-note">Local rule-based compiler · no API key needed</span>
+          </div>
+
+          <div class="chipsec" id="chipsec" style="display:none">
+            <div class="sec-label">Run Plan — edit the chips before running</div>
+            <div id="chip-groups"></div>
+          </div>
+
+          <div class="srcsec">
+            <div class="sec-label">Sources (publicly visible pages you choose)</div>
+            <div class="srcrow">
+              <label class="srcopt"><input type="checkbox" id="src-active" checked> Current tab</label>
+              <label class="srcopt"><input type="checkbox" id="src-tabs"> All open tabs</label>
+              <label class="srcopt"><input type="checkbox" id="src-urls"> URL queue ↓</label>
+            </div>
+            <textarea class="urlbox" id="url-queue" dir="ltr"
+              placeholder="One public URL per line — directories, maps results, public Q&amp;A / study pages you want scanned…"></textarea>
+            <div class="startrow">
+              <button class="btn" id="start-btn">▶ Start Run</button>
+              <button class="btn ghost" id="scan-active-btn">Scan current tab only</button>
+              <span class="hintline">1 request per domain · jittered delays · caps &amp; checkpoints apply</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── LEADS VIEW ── -->
+      <section class="view" id="view-leads">
+        <div class="leads-wrap">
+          <div class="leads-left">
+            <div class="filterbar">
+              <span id="fil-board"></span>
+              <span id="fil-format"></span>
+              <select class="stagesel" id="fil-stage" title="CRM stage filter">
+                <option value="">All stages</option>
+                <option value="new">New</option>
+                <option value="shortlisted">Shortlisted</option>
+                <option value="contacted">Contacted</option>
+                <option value="trial">Trial Booked</option>
+                <option value="sold">Sold/Enrolled</option>
+                <option value="archived">Archived</option>
+              </select>
+              <input class="leadsearch" id="lead-search" dir="auto" placeholder="Search board, region, contact, name…">
+            </div>
+            <div class="leadlist" id="leadlist"></div>
+          </div>
+
+          <!-- Docked outreach pitch panel -->
+          <aside class="pitchdock">
+            <div class="pd-head">Outreach Pitch</div>
+            <div class="pd-pills" id="tpl-pills"></div>
+            <textarea class="pd-draft" id="pitch-draft" dir="auto"
+              placeholder="Pick a template, select a lead on the left, and the merge tokens fill in automatically…"></textarea>
+            <div class="pd-tokens">
+              Tokens: <code>{{name}}</code> <code>{{board}}</code> <code>{{subject}}</code> <code>{{format}}</code> <code>{{region}}</code> <code>{{hook}}</code>
+            </div>
+            <div class="pd-foot">
+              <button class="btn" id="copy-pitch-btn">Copy Pitch</button>
+              <button class="btn ghost" id="save-tpl-btn" title="Save the draft back to the selected template">Save</button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ── SIGNALS VIEW ── -->
+      <section class="view" id="view-signals">
+        <div class="sig-scroll" id="sig-content"></div>
+      </section>
+
+      <!-- ── LOGS VIEW ── -->
+      <section class="view" id="view-logs">
+        <div class="loghead">
+          <span>Queue: <b id="log-queue">idle</b></span>
+          <span>Rate: <b>1/host</b> + jitter</span>
+          <span>Checkpoint: <b id="log-cp">none</b></span>
+          <span>Backoffs: <b id="log-backoff">none</b></span>
+          <button class="minibtn" id="log-refresh">Refresh</button>
+        </div>
+        <div class="log-scroll" id="logbox"></div>
+      </section>
+
+      <!-- ── TRASH / DNC / EXPORT VIEW ── -->
+      <section class="view" id="view-trash">
+        <div class="tde-scroll">
+          <div class="tde-sec">
+            <h3>Trash <button class="minibtn" id="trash-purge-all">Purge all</button></h3>
+            <div id="trash-list"></div>
+          </div>
+          <div class="tde-sec">
+            <h3>Do-Not-Contact (DNC)</h3>
+            <div class="dncadd">
+              <input id="dnc-input" dir="ltr" placeholder="email, phone, @handle or domain to suppress">
+              <input id="dnc-reason" dir="auto" placeholder="reason (optional)" style="max-width:150px">
+              <button class="minibtn" id="dnc-add-btn">Add</button>
+            </div>
+            <div id="dnc-list"></div>
+          </div>
+          <div class="tde-sec">
+            <h3>Export</h3>
+            <div class="colmap" id="colmap"></div>
+            <div class="exprow">
+              <button class="btn" id="export-csv-btn">CSV (Excel-ready)</button>
+              <button class="btn ghost" id="export-json-btn">JSON</button>
+              <button class="btn ghost" id="backup-btn">Full backup</button>
+              <button class="btn ghost" id="restore-btn">Restore backup</button>
+              <input type="file" id="restore-file" accept="application/json" style="display:none">
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ═══ BOTTOM TELEMETRY STRIP ═══ -->
+  <footer class="telemetry">
+    <span class="tseg"><span class="dot" id="tel-dot"></span> <span id="tel-queue">Queue idle</span></span>
+    <span class="tseg">Rate: <b>1/host</b></span>
+    <span class="tseg"><span class="dot" id="tel-cpdot"></span> <span id="tel-cp">No checkpoint</span></span>
+    <span class="tspacer"></span>
+    <button class="tlink" id="tel-csv">CSV ↓</button>
+    <button class="tlink" id="tel-json">JSON ↓</button>
+  </footer>
+</div>
+
+<!-- ═══ SETTINGS DRAWER ═══ -->
+<div class="drawer-veil" id="drawer-veil"></div>
+<aside class="drawer" id="drawer">
+  <div class="dr-head">
+    Settings
+    <button class="iconbtn" id="drawer-close" title="Close">
+      <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="dr-body">
+    <div class="set-row">
+      <label class="t"><input type="checkbox" id="set-byok"> BYOK planner (optional)</label>
+      <div class="set-note">Expands complex prompts into richer Run Plans with your own API key. Extraction, scoring and storage stay 100% client-side either way.</div>
+      <input type="password" id="set-byok-key" placeholder="sk-ant-… (stored locally, never synced)" autocomplete="off">
+    </div>
+    <div class="set-row dr-sec">
+      <label class="t"><input type="checkbox" id="set-doh"> DNS-over-HTTPS MX/TXT check</label>
+      <div class="set-note">Optional domain mail check via cloudflare-dns.com JSON API. Off by default.</div>
+    </div>
+    <div class="set-row">
+      <label class="t"><input type="checkbox" id="set-pause-switch"> Pause run when I switch tabs</label>
+    </div>
+    <div class="set-row dr-sec">
+      <span class="set-label">Caps</span>
+      <div class="set-caps">
+        <div><input type="number" id="set-session-cap" min="1" max="2000" placeholder="Session cap"></div>
+        <div><input type="number" id="set-daily-cap" min="1" max="5000" placeholder="Daily cap"></div>
+      </div>
+    </div>
+    <div class="set-row dr-sec">
+      <span class="set-label">Remote selector config (optional)</span>
+      <input type="url" id="set-adapter-url" placeholder="https://… JSON (bundled defaults otherwise)">
+      <div class="set-note">https-only, shape-validated, cached 6h. Bad configs are ignored safely.</div>
+    </div>
+    <div class="set-row">
+      <button class="btn" id="save-settings-btn">Save settings</button>
+    </div>
+    <div class="set-row dr-sec">
+      <div class="set-note" style="margin-inline-start:0">
+        <b>Outreach hygiene:</b> contact only publicly listed touchpoints, honor every opt-out instantly (add them to DNC), identify yourself and why you're writing, and never collect or store data about minors. This tool reads only what is publicly visible on pages you choose to open.
+      </div>
+    </div>
+  </div>
+</aside>
+
+<div class="toast" id="toast"></div>
+
+<script src="db.js"></script>
+<script src="planner.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

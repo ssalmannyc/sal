@@ -1,0 +1,1093 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// EduPulse — popup.js
+// Split-workbench UI controller: Plan / Leads / Signals / Logs / Trash views,
+// docked pitch panel, settings drawer, telemetry strip, exports.
+// ═══════════════════════════════════════════════════════════════════════════
+'use strict';
+
+// ── Shared state ─────────────────────────────────────────────────────────────
+let leads = [];
+let templates = [];
+let currentPlan = null;
+let selectedKey = null;
+let currentTplId = 'trial';
+let bgState = { running: false, paused: false, queueTotal: 0, queueIndex: 0, sessionCount: 0, leadCount: 0 };
+let resumable = false;
+let checkpointAt = null;
+let dailyUsed = 0;
+let settings = { sessionCap: 60, dailyCap: 200, pauseOnTabSwitch: false, dohEnabled: false, byokEnabled: false, remoteAdapterUrl: '' };
+let filters = { board: '', format: '', stage: '', search: '' };
+let logLinesInDom = 0;
+
+const STAGES = [
+  ['new', 'New'], ['shortlisted', 'Shortlisted'], ['contacted', 'Contacted'],
+  ['trial', 'Trial Booked'], ['sold', 'Sold/Enrolled'], ['archived', 'Archived']
+];
+
+// ── Tiny helpers ─────────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+
+function esc(s) {
+  return String(s === null || s === undefined ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+let toastTimer = null;
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('on'), 2400);
+}
+
+function sendBg(msg) {
+  return new Promise(resolve => {
+    try {
+      chrome.runtime.sendMessage(msg, res => {
+        if (chrome.runtime.lastError) { resolve(null); return; }
+        resolve(res);
+      });
+    } catch (e) { resolve(null); }
+  });
+}
+
+function fmtTime(ts) {
+  const d = new Date(ts);
+  const p = n => String(n).padStart(2, '0');
+  return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
+function regionInfo(id) {
+  return EduPlanner.REGIONS.find(r => r.id === id) || null;
+}
+
+// ── Theme ────────────────────────────────────────────────────────────────────
+const SUN_PATH = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>';
+const MOON_PATH = '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>';
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  // When dark, the button offers the sun (switch to light) and vice versa.
+  $('theme-icon').innerHTML = theme === 'dark' ? SUN_PATH : MOON_PATH;
+}
+
+// ── View switching ───────────────────────────────────────────────────────────
+function switchView(name) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  document.querySelectorAll('.railbtn[data-view]').forEach(b => b.classList.remove('active'));
+  $('view-' + name).classList.add('active');
+  $('nav-' + name).classList.add('active');
+  if (name === 'leads') { renderFilterPills(); renderLeads(); renderTplPills(); }
+  if (name === 'signals') renderSignals();
+  if (name === 'logs') loadLogs();
+  if (name === 'trash') { renderTrash(); renderDnc(); renderColmap(); }
+}
+
+// ── Plan view ────────────────────────────────────────────────────────────────
+function renderPresets() {
+  const row = $('preset-row');
+  row.innerHTML = '';
+  EduPlanner.PRESETS.forEach(p => {
+    const b = document.createElement('button');
+    b.className = 'preset';
+    b.textContent = p.label;
+    b.addEventListener('click', () => { $('prompt-box').value = p.prompt; compileNow(); });
+    row.appendChild(b);
+  });
+}
+
+const CHIP_GROUPS = [
+  ['boards', 'Boards', 'BOARDS'], ['subjects', 'Subjects', 'SUBJECTS'], ['codes', 'Syllabus codes', null],
+  ['formats', 'Formats', 'FORMATS'], ['regions', 'Regions', 'REGIONS'],
+  ['touchpoints', 'Required touchpoints', 'TOUCHPOINTS'], ['exclusions', 'Exclusions', null]
+];
+
+function chipLabel(groupKey, dictName, id) {
+  if (!dictName) return id;
+  return EduPlanner.labelOf(EduPlanner[dictName], id);
+}
+
+function renderChips() {
+  const wrap = $('chip-groups');
+  wrap.innerHTML = '';
+  if (!currentPlan) { $('chipsec').style.display = 'none'; return; }
+  $('chipsec').style.display = '';
+  CHIP_GROUPS.forEach(([key, label, dictName]) => {
+    const g = document.createElement('div');
+    g.className = 'chipgroup';
+    const gl = document.createElement('div');
+    gl.className = 'glabel';
+    gl.textContent = label;
+    g.appendChild(gl);
+    const chips = document.createElement('div');
+    chips.className = 'chips';
+    (currentPlan[key] || []).forEach(id => {
+      const c = document.createElement('span');
+      c.className = 'chip' + (key === 'exclusions' ? ' excl' : '');
+      c.setAttribute('dir', 'auto');
+      const txt = document.createElement('span');
+      txt.textContent = chipLabel(key, dictName, id);
+      const x = document.createElement('span');
+      x.className = 'x';
+      x.textContent = '×';
+      x.title = 'Remove';
+      x.addEventListener('click', () => {
+        currentPlan[key] = currentPlan[key].filter(v => v !== id);
+        currentPlan.planHash = EduPlanner.hashPlan(currentPlan);
+        renderChips();
+        updatePlanBadge();
+      });
+      c.appendChild(txt);
+      c.appendChild(x);
+      chips.appendChild(c);
+    });
+    const add = document.createElement('input');
+    add.className = 'chip-add';
+    add.placeholder = '+ add…';
+    add.setAttribute('dir', 'auto');
+    add.addEventListener('keydown', e => {
+      if (e.key !== 'Enter') return;
+      const v = add.value.trim().toLowerCase();
+      if (!v) return;
+      if (!currentPlan[key].includes(v)) currentPlan[key].push(v);
+      currentPlan.planHash = EduPlanner.hashPlan(currentPlan);
+      renderChips();
+      updatePlanBadge();
+    });
+    chips.appendChild(add);
+    g.appendChild(chips);
+    wrap.appendChild(g);
+  });
+  // Target count row
+  const tg = document.createElement('div');
+  tg.className = 'chipgroup';
+  tg.innerHTML = '<div class="glabel">Target count</div>';
+  const inp = document.createElement('input');
+  inp.className = 'chip-add';
+  inp.type = 'number';
+  inp.min = '1';
+  inp.max = '2000';
+  inp.value = currentPlan.targetCount;
+  inp.addEventListener('change', () => {
+    const n = parseInt(inp.value, 10);
+    if (n >= 1) currentPlan.targetCount = Math.min(2000, n);
+  });
+  tg.appendChild(inp);
+  wrap.appendChild(tg);
+}
+
+function updatePlanBadge() {
+  const b = $('plan-badge');
+  if (currentPlan) {
+    b.textContent = EduPlanner.planSummary(currentPlan);
+    b.classList.remove('empty');
+    b.title = 'Active Run Plan · hash ' + currentPlan.planHash;
+  } else {
+    b.textContent = 'No plan yet';
+    b.classList.add('empty');
+  }
+}
+
+async function compileNow() {
+  const prompt = $('prompt-box').value.trim();
+  if (!prompt) { toast('Describe what you are looking for first'); return; }
+  currentPlan = EduPlanner.compilePlan(prompt);
+  if (settings.byokEnabled) {
+    const key = await EduDB.localGet('eduByokKey', '');
+    if (key) {
+      $('byok-note').textContent = 'Expanding with your API key…';
+      const extra = await EduPlanner.expandWithByok(prompt, key);
+      if (extra) {
+        currentPlan = EduPlanner.mergePlans(currentPlan, extra);
+        $('byok-note').textContent = 'Plan expanded via BYOK · everything else stays local';
+      } else {
+        $('byok-note').textContent = 'BYOK expansion unavailable — using the local plan';
+      }
+    } else {
+      $('byok-note').textContent = 'BYOK is on but no key is saved (Settings)';
+    }
+  } else {
+    $('byok-note').textContent = 'Local rule-based compiler · no API key needed';
+  }
+  renderChips();
+  updatePlanBadge();
+  toast('Run Plan compiled — review the chips');
+}
+
+async function startRun() {
+  if (!currentPlan) {
+    if ($('prompt-box').value.trim()) await compileNow();
+    if (!currentPlan) { switchView('plan'); toast('Compile a Run Plan first'); return; }
+  }
+  const sources = {
+    activeTab: $('src-active').checked,
+    includeTabs: $('src-tabs').checked,
+    urls: $('src-urls').checked
+      ? $('url-queue').value.split('\n').map(s => s.trim()).filter(Boolean)
+      : []
+  };
+  if (!sources.activeTab && !sources.includeTabs && !sources.urls.length) {
+    toast('Pick at least one source'); return;
+  }
+  const res = await sendBg({ type: 'EDU_START', plan: currentPlan, sources });
+  if (res && res.ok) {
+    toast('Run started · ' + res.queueSize + ' item(s) queued');
+    switchView('logs');
+  } else {
+    toast(res && res.error === 'empty-queue' ? 'No scannable pages in the selected sources'
+      : res && res.error === 'already-running' ? 'A run is already in progress'
+      : 'Could not start the run');
+  }
+}
+
+// ── Top-bar lifecycle controls ───────────────────────────────────────────────
+function updateRunButtons() {
+  const { running, paused } = bgState;
+  $('run-btn').disabled = running;
+  $('pause-btn').disabled = !running || paused;
+  $('stop-btn').disabled = !running;
+  $('resume-btn').disabled = !((running && paused) || (!running && resumable));
+}
+
+function updateStateUI() {
+  updateRunButtons();
+  $('count-session').textContent = bgState.sessionCount || 0;
+  $('count-cap').textContent = bgState.sessionCap || settings.sessionCap;
+  $('count-daily').textContent = dailyUsed;
+  // Telemetry strip
+  const dot = $('tel-dot');
+  dot.className = 'dot' + (bgState.running ? (bgState.paused ? ' warn' : ' on') : '');
+  $('tel-queue').textContent = bgState.running
+    ? (bgState.paused ? 'Paused at ' : 'Scanning ') + (bgState.queueIndex + 1) + '/' + bgState.queueTotal
+    : 'Queue idle';
+  $('tel-cpdot').className = 'dot' + (checkpointAt ? ' on' : '');
+  $('tel-cp').textContent = checkpointAt ? 'Checkpoint ' + fmtTime(checkpointAt) : 'No checkpoint';
+  $('cp-pill').classList.toggle('on', !!resumable);
+  // Logs header
+  $('log-queue').textContent = bgState.running
+    ? (bgState.paused ? 'paused' : 'item ' + (bgState.queueIndex + 1) + ' of ' + bgState.queueTotal)
+    : 'idle';
+  $('log-cp').textContent = checkpointAt ? fmtTime(checkpointAt) : 'none';
+  const bo = Object.entries(bgState.backoffs || {});
+  $('log-backoff').textContent = bo.length
+    ? bo.map(([d, until]) => d + ' ' + Math.max(0, Math.ceil((until - Date.now()) / 1000)) + 's').join(', ')
+    : 'none';
+}
+
+// ── Leads view ───────────────────────────────────────────────────────────────
+function distinct(field) {
+  return [...new Set(leads.map(l => l[field]).filter(Boolean))];
+}
+
+function renderFilterPills() {
+  const mk = (containerId, field, dictName) => {
+    const el = $(containerId);
+    el.innerHTML = '';
+    const values = distinct(field);
+    const all = document.createElement('button');
+    all.className = 'fpill' + (filters[field === 'board' ? 'board' : 'format'] === '' ? ' on' : '');
+    all.textContent = field === 'board' ? 'All boards' : 'All formats';
+    all.addEventListener('click', () => { filters[field] = ''; renderFilterPills(); renderLeads(); });
+    el.appendChild(all);
+    values.forEach(v => {
+      const b = document.createElement('button');
+      b.className = 'fpill' + (filters[field] === v ? ' on' : '');
+      b.textContent = EduPlanner.labelOf(EduPlanner[dictName], v);
+      b.addEventListener('click', () => {
+        filters[field] = filters[field] === v ? '' : v;
+        renderFilterPills();
+        renderLeads();
+      });
+      el.appendChild(b);
+    });
+  };
+  mk('fil-board', 'board', 'BOARDS');
+  mk('fil-format', 'format', 'FORMATS');
+}
+
+function visibleLeads() {
+  const q = filters.search.toLowerCase();
+  return leads.filter(l => {
+    if (filters.board && l.board !== filters.board) return false;
+    if (filters.format && l.format !== filters.format) return false;
+    if (filters.stage && l.stage !== filters.stage) return false;
+    if (q) {
+      const hay = [l.name, l.board, l.subject, l.region, l.email, l.phone, l.whatsapp, l.social, l.domain, l.snippet]
+        .join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  }).sort((a, b) => (b.score || 0) - (a.score || 0) || (b.foundAt || 0) - (a.foundAt || 0));
+}
+
+function contactSummary(l) {
+  const bits = [];
+  if (l.email) bits.push('✉ ' + l.email);
+  if (l.whatsapp) bits.push('◎ ' + l.whatsapp);
+  if (l.phone && l.phone !== l.whatsapp) bits.push('☏ ' + l.phone);
+  if (l.social) bits.push(l.social);
+  if (!bits.length) bits.push('🌐 ' + (l.domain || 'website only'));
+  return bits;
+}
+
+function renderLeads() {
+  const list = $('leadlist');
+  list.innerHTML = '';
+  const vis = visibleLeads();
+  if (!vis.length) {
+    const e = document.createElement('div');
+    e.className = 'empty';
+    e.innerHTML = leads.length
+      ? 'No leads match the current filters.'
+      : '<b>No leads yet.</b><br>Compile a Run Plan and start a run — results land here with fit scores, stages and follow-ups.';
+    list.appendChild(e);
+    return;
+  }
+  vis.forEach(l => {
+    const card = document.createElement('div');
+    card.className = 'leadcard' + (l.key === selectedKey ? ' sel' : '');
+    card.setAttribute('dir', 'auto');
+
+    const top = document.createElement('div');
+    top.className = 'lc-top';
+    const nm = document.createElement('span');
+    nm.className = 'lc-name';
+    nm.textContent = l.name || l.domain;
+    const sc = document.createElement('span');
+    const s = l.score || 0;
+    sc.className = 'lc-score' + (s >= 60 ? '' : s >= 30 ? ' mid' : ' low');
+    sc.textContent = s;
+    sc.title = 'Fit score — see Signals view for the breakdown';
+    top.appendChild(nm);
+    top.appendChild(sc);
+    card.appendChild(top);
+
+    const badges = document.createElement('div');
+    badges.className = 'lc-badges';
+    const addB = (cls, text, title) => {
+      if (!text) return;
+      const b = document.createElement('span');
+      b.className = 'b ' + cls;
+      b.textContent = text;
+      if (title) b.title = title;
+      badges.appendChild(b);
+    };
+    addB('board', l.board && EduPlanner.labelOf(EduPlanner.BOARDS, l.board));
+    addB('fmt', l.format && EduPlanner.labelOf(EduPlanner.FORMATS, l.format));
+    const reg = regionInfo(l.region);
+    addB('tz', reg ? reg.label + ' · ' + reg.tz + (reg.currency !== '—' ? ' · ' + reg.currency : '') : '');
+    addB('src', l.sourceTag, 'Where this contact came from — never inferred');
+    if (l.signals && l.signals.urgency && l.signals.urgency.includes('exam-window')) addB('urgent', 'exam window');
+    card.appendChild(badges);
+
+    const contact = document.createElement('div');
+    contact.className = 'lc-contact';
+    contactSummary(l).slice(0, 3).forEach(c => {
+      const sp = document.createElement('span');
+      sp.setAttribute('dir', 'ltr');
+      sp.textContent = c;
+      contact.appendChild(sp);
+    });
+    card.appendChild(contact);
+
+    const row2 = document.createElement('div');
+    row2.className = 'lc-row2';
+    const stage = document.createElement('select');
+    stage.className = 'stagesel';
+    STAGES.forEach(([v, lab]) => {
+      const o = document.createElement('option');
+      o.value = v; o.textContent = lab;
+      if ((l.stage || 'new') === v) o.selected = true;
+      stage.appendChild(o);
+    });
+    stage.addEventListener('click', e => e.stopPropagation());
+    stage.addEventListener('change', () => {
+      l.stage = stage.value;
+      sendBg({ type: 'EDU_LEAD_UPDATE', key: l.key, patch: { stage: stage.value } });
+    });
+    const fup = document.createElement('input');
+    fup.type = 'date';
+    fup.className = 'fup';
+    fup.value = l.followUpAt || '';
+    fup.title = 'Follow-up date';
+    fup.addEventListener('click', e => e.stopPropagation());
+    fup.addEventListener('change', () => {
+      l.followUpAt = fup.value;
+      sendBg({ type: 'EDU_LEAD_UPDATE', key: l.key, patch: { followUpAt: fup.value } });
+    });
+    const acts = document.createElement('div');
+    acts.className = 'lc-acts';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'abtn';
+    copyBtn.title = 'Copy best contact';
+    copyBtn.innerHTML = '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    copyBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      const v = l.email || l.whatsapp || l.phone || l.social || l.url;
+      navigator.clipboard.writeText(v).then(() => toast('Copied ' + v));
+    });
+    acts.appendChild(copyBtn);
+
+    const waNum = (l.whatsapp || l.phone || '').replace(/\D/g, '');
+    if (waNum) {
+      const waBtn = document.createElement('button');
+      waBtn.className = 'abtn';
+      waBtn.title = 'Open WhatsApp chat';
+      waBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-9.3 8.4 8.6 8.6 0 0 1-3.7-.9L3 20l1-4.8a8.4 8.4 0 1 1 17-3.7z"/></svg>';
+      waBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        chrome.tabs.create({ url: 'https://wa.me/' + waNum });
+      });
+      acts.appendChild(waBtn);
+    }
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'abtn del';
+    delBtn.title = 'Move to Trash';
+    delBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>';
+    delBtn.addEventListener('click', async e => {
+      e.stopPropagation();
+      await sendBg({ type: 'EDU_LEAD_TRASH', key: l.key });
+      leads = leads.filter(x => x.key !== l.key);
+      if (selectedKey === l.key) selectedKey = null;
+      renderLeads();
+      toast('Moved to Trash (restore any time)');
+    });
+    acts.appendChild(delBtn);
+
+    row2.appendChild(stage);
+    row2.appendChild(fup);
+    row2.appendChild(acts);
+    card.appendChild(row2);
+
+    card.addEventListener('click', () => {
+      selectedKey = l.key;
+      renderLeads();
+      fillPitch();
+    });
+    list.appendChild(card);
+  });
+}
+
+// ── Pitch panel ──────────────────────────────────────────────────────────────
+function renderTplPills() {
+  const wrap = $('tpl-pills');
+  wrap.innerHTML = '';
+  templates.forEach(t => {
+    const b = document.createElement('button');
+    b.className = 'tplpill' + (t.id === currentTplId ? ' on' : '');
+    b.textContent = t.label;
+    b.addEventListener('click', () => {
+      currentTplId = t.id;
+      renderTplPills();
+      fillPitch();
+    });
+    wrap.appendChild(b);
+  });
+}
+
+function hookFor(l) {
+  const s = (l && l.signals) || {};
+  if ((s.urgency || []).includes('exam-window')) return 'the exam session is coming up';
+  if ((s.gaps || []).includes('past-papers')) return 'you were looking for past papers';
+  if ((s.gaps || []).includes('notes')) return 'you were looking for good notes';
+  if ((s.gaps || []).includes('video-course')) return 'you were after a recorded course';
+  if (s.demand) return 'you posted that you are looking for a tutor';
+  if ((s.codes || []).length) return 'you mentioned syllabus ' + s.codes[0];
+  return 'your page mentions ' + ((l && (l.subject || l.board)) ? EduPlanner.labelOf(EduPlanner.SUBJECTS, l.subject || '') || EduPlanner.labelOf(EduPlanner.BOARDS, l.board) : 'this subject');
+}
+
+function fillPitch() {
+  const tpl = templates.find(t => t.id === currentTplId);
+  if (!tpl) return;
+  const l = leads.find(x => x.key === selectedKey);
+  const reg = l && regionInfo(l.region);
+  const vals = {
+    name: (l && l.name) || 'there',
+    board: l && l.board ? EduPlanner.labelOf(EduPlanner.BOARDS, l.board) : (currentPlan && currentPlan.boards[0] ? EduPlanner.labelOf(EduPlanner.BOARDS, currentPlan.boards[0]) : 'your board'),
+    subject: l && l.subject ? EduPlanner.labelOf(EduPlanner.SUBJECTS, l.subject) : (currentPlan && currentPlan.subjects[0] ? EduPlanner.labelOf(EduPlanner.SUBJECTS, currentPlan.subjects[0]) : 'your subject'),
+    format: l && l.format ? EduPlanner.labelOf(EduPlanner.FORMATS, l.format) : (currentPlan && currentPlan.formats[0] ? EduPlanner.labelOf(EduPlanner.FORMATS, currentPlan.formats[0]) : 'online'),
+    region: reg ? reg.label : 'your region',
+    hook: hookFor(l)
+  };
+  $('pitch-draft').value = tpl.body.replace(/\{\{(\w+)\}\}/g, (m, k) => vals[k] !== undefined ? vals[k] : m);
+}
+
+async function copyPitch() {
+  const text = $('pitch-draft').value.trim();
+  if (!text) { toast('Nothing to copy yet'); return; }
+  await navigator.clipboard.writeText(text);
+  toast('Pitch copied to clipboard');
+}
+
+async function savePitchTemplate() {
+  const tpl = templates.find(t => t.id === currentTplId);
+  if (!tpl) return;
+  tpl.body = $('pitch-draft').value;
+  tpl.updatedAt = Date.now();
+  await EduDB.put('templates', tpl);
+  toast('Template "' + tpl.label + '" saved');
+}
+
+// ── Signals view ─────────────────────────────────────────────────────────────
+async function renderSignals() {
+  const wrap = $('sig-content');
+  wrap.innerHTML = '';
+
+  // Run-to-run diff for the current plan hash.
+  if (currentPlan || bgState.planHash) {
+    const hash = (currentPlan && currentPlan.planHash) || bgState.planHash;
+    const snaps = (await EduDB.getAllByIndex('snapshots', 'planHash', hash).catch(() => []))
+      .sort((a, b) => b.at - a.at);
+    if (snaps.length) {
+      const s = snaps[0];
+      const box = document.createElement('div');
+      box.className = 'diffbox';
+      box.innerHTML = 'Latest run snapshot (' + fmtTime(s.at) + '): <b>' + s.count + '</b> lead(s)' +
+        (s.diff && s.diff.vsRunId
+          ? ' · vs previous run: <b>+' + s.diff.added + '</b> new, <b>−' + s.diff.removed + '</b> gone'
+          : ' · first snapshot for this plan — diffs appear from the next run');
+      wrap.appendChild(box);
+    }
+  }
+
+  const vis = visibleLeads();
+  if (!vis.length) {
+    const e = document.createElement('div');
+    e.className = 'empty';
+    e.innerHTML = '<b>No signals yet.</b><br>Each lead\'s transparent fit breakdown (board, subject, codes, format, touchpoints, urgency, gaps) appears here after a run.';
+    wrap.appendChild(e);
+    return;
+  }
+
+  vis.slice(0, 60).forEach(l => {
+    const card = document.createElement('div');
+    card.className = 'sigcard';
+    card.setAttribute('dir', 'auto');
+
+    const nameRow = document.createElement('div');
+    nameRow.className = 'sig-name';
+    const nm = document.createElement('span');
+    nm.textContent = l.name || l.domain;
+    nm.style.flex = '1';
+    const sc = document.createElement('span');
+    sc.className = 'lc-score' + ((l.score || 0) >= 60 ? '' : (l.score || 0) >= 30 ? ' mid' : ' low');
+    sc.textContent = l.score || 0;
+    nameRow.appendChild(nm);
+    nameRow.appendChild(sc);
+    card.appendChild(nameRow);
+
+    const bars = document.createElement('div');
+    bars.className = 'sigbars';
+    (l.scoreBreakdown || []).forEach(part => {
+      const row = document.createElement('div');
+      row.className = 'sigbar';
+      const pct = part.max ? Math.round((part.pts / part.max) * 100) : 0;
+      row.innerHTML = '<span class="lbl">' + esc(part.label) + '</span>' +
+        '<span class="track"><span class="fill" style="width:' + pct + '%"></span></span>' +
+        '<span class="val">' + part.pts + '/' + part.max + '</span>';
+      bars.appendChild(row);
+    });
+    card.appendChild(bars);
+
+    const vrow = document.createElement('div');
+    vrow.className = 'verifyrow';
+    if (l.social) {
+      const sp = document.createElement('span');
+      sp.setAttribute('dir', 'ltr');
+      sp.textContent = (l.socialPlatform ? l.socialPlatform + ' ' : '') + l.social;
+      vrow.appendChild(sp);
+    }
+    if (l.domain) {
+      const vb = document.createElement('button');
+      vb.className = 'minibtn';
+      if (l.verify && l.verify.mx) {
+        vb.textContent = l.verify.mx.length ? 'MX ✓ (' + l.verify.mx.length + ')' : 'MX ✗';
+        vb.disabled = true;
+      } else {
+        vb.textContent = 'Verify domain (DoH)';
+        vb.title = settings.dohEnabled
+          ? 'MX/TXT lookup via cloudflare-dns.com'
+          : 'Enable DNS-over-HTTPS in Settings first';
+        vb.disabled = !settings.dohEnabled;
+        vb.addEventListener('click', async () => {
+          vb.textContent = 'Checking…';
+          const out = await sendBg({ type: 'EDU_DOH_VERIFY', domain: l.domain, leadKey: l.key });
+          if (out && !out.error) {
+            l.verify = out;
+            vb.textContent = out.mx.length ? 'MX ✓ (' + out.mx.length + ')' + (out.spf ? ' · SPF ✓' : '') : 'MX ✗';
+            vb.disabled = true;
+          } else {
+            vb.textContent = 'Verify failed';
+            toast((out && out.error) || 'Verification failed');
+          }
+        });
+      }
+      vrow.appendChild(vb);
+      const dm = document.createElement('span');
+      dm.setAttribute('dir', 'ltr');
+      dm.textContent = l.domain;
+      vrow.appendChild(dm);
+    }
+    card.appendChild(vrow);
+    wrap.appendChild(card);
+  });
+}
+
+// ── Logs view ────────────────────────────────────────────────────────────────
+function appendLogLine(line) {
+  const box = $('logbox');
+  const el = document.createElement('div');
+  el.className = 'logline ' + (line.kind || 'info');
+  el.innerHTML = '<span class="lt">' + fmtTime(line.ts || Date.now()) + '</span><span class="lm"></span>';
+  el.querySelector('.lm').textContent = line.msg;
+  box.appendChild(el);
+  logLinesInDom++;
+  if (logLinesInDom > 300) { box.removeChild(box.firstChild); logLinesInDom--; }
+  box.scrollTop = box.scrollHeight;
+}
+
+async function loadLogs() {
+  const box = $('logbox');
+  box.innerHTML = '';
+  logLinesInDom = 0;
+  const rows = (await EduDB.getAll('logs').catch(() => [])).sort((a, b) => a.ts - b.ts).slice(-300);
+  rows.forEach(appendLogLine);
+}
+
+// ── Trash / DNC / Export view ────────────────────────────────────────────────
+async function renderTrash() {
+  const wrap = $('trash-list');
+  wrap.innerHTML = '';
+  const items = (await EduDB.getAll('trash').catch(() => [])).sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
+  if (!items.length) {
+    wrap.innerHTML = '<div class="empty">Trash is empty. Deleted leads wait here until you purge them.</div>';
+    return;
+  }
+  items.forEach(it => {
+    const row = document.createElement('div');
+    row.className = 'trashitem';
+    row.setAttribute('dir', 'auto');
+    const nm = document.createElement('span');
+    nm.className = 'tname';
+    nm.textContent = (it.name || it.domain || it.key) + (it.email ? ' · ' + it.email : '');
+    const when = document.createElement('span');
+    when.style.cssText = 'color:var(--text-3);font-size:10px';
+    when.textContent = new Date(it.deletedAt || 0).toLocaleDateString();
+    const rest = document.createElement('button');
+    rest.className = 'minibtn';
+    rest.textContent = 'Restore';
+    rest.addEventListener('click', async () => {
+      await sendBg({ type: 'EDU_TRASH_RESTORE', key: it.key });
+      leads = await EduDB.getAll('leads');
+      renderTrash();
+      toast('Restored');
+    });
+    const purge = document.createElement('button');
+    purge.className = 'minibtn';
+    purge.textContent = 'Purge';
+    purge.addEventListener('click', async () => {
+      await sendBg({ type: 'EDU_TRASH_PURGE', key: it.key });
+      renderTrash();
+    });
+    row.appendChild(nm);
+    row.appendChild(when);
+    row.appendChild(rest);
+    row.appendChild(purge);
+    wrap.appendChild(row);
+  });
+}
+
+async function renderDnc() {
+  const wrap = $('dnc-list');
+  wrap.innerHTML = '';
+  const items = (await EduDB.getAll('dnc_list').catch(() => [])).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+  if (!items.length) {
+    wrap.innerHTML = '<div class="empty">No suppressed contacts. Anyone who opts out belongs here immediately.</div>';
+    return;
+  }
+  items.forEach(it => {
+    const row = document.createElement('div');
+    row.className = 'dncitem';
+    const v = document.createElement('span');
+    v.className = 'dval';
+    v.setAttribute('dir', 'ltr');
+    v.textContent = it.value;
+    const r = document.createElement('span');
+    r.className = 'dreason';
+    r.setAttribute('dir', 'auto');
+    r.textContent = it.reason || '';
+    const del = document.createElement('button');
+    del.className = 'minibtn';
+    del.textContent = 'Remove';
+    del.addEventListener('click', async () => {
+      await sendBg({ type: 'EDU_DNC_REMOVE', key: it.key });
+      renderDnc();
+    });
+    row.appendChild(v);
+    row.appendChild(r);
+    row.appendChild(del);
+    wrap.appendChild(row);
+  });
+}
+
+// ── Export ───────────────────────────────────────────────────────────────────
+const EXPORT_COLUMNS = [
+  { id: 'name', label: 'Name', get: l => l.name },
+  { id: 'score', label: 'Score', get: l => l.score },
+  { id: 'board', label: 'Board', get: l => l.board && EduPlanner.labelOf(EduPlanner.BOARDS, l.board) },
+  { id: 'subject', label: 'Subject', get: l => l.subject && EduPlanner.labelOf(EduPlanner.SUBJECTS, l.subject) },
+  { id: 'format', label: 'Format', get: l => l.format && EduPlanner.labelOf(EduPlanner.FORMATS, l.format) },
+  { id: 'email', label: 'Email', get: l => l.email, phone: false },
+  { id: 'whatsapp', label: 'WhatsApp', get: l => l.whatsapp, phone: true },
+  { id: 'phone', label: 'Phone', get: l => l.phone, phone: true },
+  { id: 'social', label: 'Social', get: l => l.social ? (l.socialPlatform ? l.socialPlatform + ':' : '') + l.social : '' },
+  { id: 'region', label: 'Region', get: l => { const r = regionInfo(l.region); return r ? r.label : l.region; } },
+  { id: 'tz', label: 'Timezone', get: l => { const r = regionInfo(l.region); return r ? r.tz : ''; } },
+  { id: 'currency', label: 'Currency', get: l => { const r = regionInfo(l.region); return r ? r.currency : ''; } },
+  { id: 'stage', label: 'Stage', get: l => l.stage },
+  { id: 'followUpAt', label: 'Follow-up', get: l => l.followUpAt },
+  { id: 'sourceTag', label: 'Contact source', get: l => l.sourceTag },
+  { id: 'domain', label: 'Domain', get: l => l.domain },
+  { id: 'url', label: 'Page URL', get: l => l.url },
+  { id: 'snippet', label: 'Snippet', get: l => l.snippet },
+  { id: 'lang', label: 'Language', get: l => l.lang }
+];
+
+let exportCols = EXPORT_COLUMNS.map(c => c.id);
+
+async function renderColmap() {
+  exportCols = await EduDB.localGet('eduCols', exportCols);
+  const wrap = $('colmap');
+  wrap.innerHTML = '';
+  EXPORT_COLUMNS.forEach(c => {
+    const lab = document.createElement('label');
+    lab.className = 'colopt';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = exportCols.includes(c.id);
+    cb.addEventListener('change', () => {
+      exportCols = cb.checked ? [...new Set(exportCols.concat(c.id))] : exportCols.filter(x => x !== c.id);
+      EduDB.localSet({ eduCols: exportCols });
+    });
+    lab.appendChild(cb);
+    lab.appendChild(document.createTextNode(c.label));
+    wrap.appendChild(lab);
+  });
+}
+
+// Every cell quoted, quotes doubled, line breaks flattened; values starting
+// with = + - @ or tab get a leading apostrophe so a scraped name can never
+// execute as a formula. Phones use ="…" so Excel keeps the leading +.
+function csvCell(v) {
+  let s = (v === null || v === undefined) ? '' : String(v).replace(/\r?\n|\r/g, ' ').trim();
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+
+function csvPhoneCell(v) {
+  const s = (v === null || v === undefined) ? '' : String(v).replace(/"/g, '').trim();
+  return s ? '"=""' + s + '"""' : '""';
+}
+
+function exportStamp() {
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '_' + p(d.getHours()) + '-' + p(d.getMinutes());
+}
+
+function triggerDownload(content, filename, mime) {
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportCSV() {
+  const vis = visibleLeads();
+  if (!vis.length) { toast('No leads to export'); return; }
+  const cols = EXPORT_COLUMNS.filter(c => exportCols.includes(c.id));
+  const head = cols.map(c => csvCell(c.label)).join(',');
+  const rows = vis.map(l => cols.map(c => c.phone ? csvPhoneCell(c.get(l)) : csvCell(c.get(l))).join(','));
+  const csv = '\ufeff' + [head, ...rows].join('\r\n');
+  triggerDownload(csv, 'edupulse_' + exportStamp() + '.csv', 'text/csv;charset=utf-8');
+  toast('CSV downloaded · ' + vis.length + ' lead(s)');
+}
+
+function exportJSON() {
+  const vis = visibleLeads();
+  if (!vis.length) { toast('No leads to export'); return; }
+  const cols = EXPORT_COLUMNS.filter(c => exportCols.includes(c.id));
+  const data = vis.map(l => {
+    const o = {};
+    cols.forEach(c => { const v = c.get(l); if (v !== '' && v !== null && v !== undefined) o[c.id] = v; });
+    o.signals = l.signals;
+    o.scoreBreakdown = l.scoreBreakdown;
+    return o;
+  });
+  triggerDownload(JSON.stringify(data, null, 2), 'edupulse_' + exportStamp() + '.json', 'application/json');
+  toast('JSON downloaded · ' + vis.length + ' lead(s)');
+}
+
+async function backupAll() {
+  const data = await EduDB.exportAll();
+  triggerDownload(JSON.stringify(data), 'edupulse_backup_' + exportStamp() + '.json', 'application/json');
+  toast('Full backup downloaded');
+}
+
+function restoreBackup(file) {
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const data = JSON.parse(reader.result);
+      const n = await EduDB.importAll(data);
+      leads = await EduDB.getAll('leads');
+      templates = await EduDB.getAll('templates');
+      toast('Restored ' + n + ' record(s) from backup');
+      renderLeads();
+      renderTrash();
+      renderDnc();
+    } catch (e) {
+      toast('Restore failed: ' + e.message);
+    }
+  };
+  reader.readAsText(file);
+}
+
+// ── Settings drawer ──────────────────────────────────────────────────────────
+function openDrawer(open) {
+  $('drawer').classList.toggle('open', open);
+  $('drawer-veil').classList.toggle('open', open);
+}
+
+async function populateSettings() {
+  $('set-byok').checked = !!settings.byokEnabled;
+  $('set-byok-key').value = await EduDB.localGet('eduByokKey', '');
+  $('set-doh').checked = !!settings.dohEnabled;
+  $('set-pause-switch').checked = !!settings.pauseOnTabSwitch;
+  $('set-session-cap').value = settings.sessionCap;
+  $('set-daily-cap').value = settings.dailyCap;
+  $('set-adapter-url').value = settings.remoteAdapterUrl || '';
+}
+
+async function saveSettings() {
+  settings.byokEnabled = $('set-byok').checked;
+  settings.dohEnabled = $('set-doh').checked;
+  settings.pauseOnTabSwitch = $('set-pause-switch').checked;
+  settings.sessionCap = Math.max(1, Math.min(2000, parseInt($('set-session-cap').value, 10) || 60));
+  settings.dailyCap = Math.max(1, Math.min(5000, parseInt($('set-daily-cap').value, 10) || 200));
+  const url = $('set-adapter-url').value.trim();
+  settings.remoteAdapterUrl = /^https:\/\//i.test(url) ? url : '';
+  await EduDB.localSet({ eduByokKey: $('set-byok-key').value.trim() });
+  await sendBg({ type: 'EDU_SETTINGS', settings });
+  $('count-cap').textContent = settings.sessionCap;
+  openDrawer(false);
+  toast('Settings saved');
+}
+
+// ── Background messages ──────────────────────────────────────────────────────
+function listenToBackground() {
+  chrome.runtime.onMessage.addListener(msg => {
+    if (!msg || !msg.type) return;
+    if (msg.type === 'EDU_STATE') {
+      bgState = msg.state;
+      updateStateUI();
+    } else if (msg.type === 'EDU_LOG') {
+      if ($('view-logs').classList.contains('active')) appendLogLine(msg.line);
+    } else if (msg.type === 'EDU_LEADS_CHANGED') {
+      EduDB.getAll('leads').then(rows => {
+        leads = rows;
+        if ($('view-leads').classList.contains('active')) { renderFilterPills(); renderLeads(); }
+        if ($('view-signals').classList.contains('active')) renderSignals();
+      });
+    } else if (msg.type === 'EDU_CHECKPOINT') {
+      checkpointAt = msg.at;
+      resumable = msg.status === 'paused' || msg.status === 'stopped';
+      updateStateUI();
+    } else if (msg.type === 'EDU_RUN_DONE') {
+      toast(msg.finished ? 'Run complete 🎉' : 'Run halted — resumable from checkpoint');
+      sendBg({ type: 'EDU_GET_STATE' }).then(syncState);
+    }
+  });
+}
+
+function syncState(res) {
+  if (!res) return;
+  bgState = res.state || bgState;
+  resumable = !!res.resumable;
+  checkpointAt = res.checkpointAt;
+  dailyUsed = res.dailyUsed || 0;
+  if (res.settings) settings = Object.assign(settings, res.settings);
+  updateStateUI();
+}
+
+// ── Default templates fallback (if worker seeding has not run yet) ──────────
+async function ensureTemplates() {
+  templates = await EduDB.getAll('templates').catch(() => []);
+  if (templates.length) return;
+  const now = Date.now();
+  templates = [
+    { id: 'trial', label: '1-on-1 Trial', body: 'Hi {{name}}, I teach {{board}} {{subject}} ({{format}}) and noticed {{hook}}. I offer a free 30-minute trial lesson tailored to {{region}} students — would this week or next suit you?', updatedAt: now },
+    { id: 'group', label: 'Group Class', body: 'Hello {{name}}! Enrolment is open for my small-group {{board}} {{subject}} cohort ({{format}}). Since {{hook}}, the next batch is timed for your exam window. Seats are limited — shall I share the schedule for {{region}}?', updatedAt: now },
+    { id: 'video', label: 'Video Course', body: 'Hi {{name}}, my complete {{board}} {{subject}} video course covers every syllabus point with worked examples. Given {{hook}}, it could be a strong fit — happy to send a free sample chapter.', updatedAt: now },
+    { id: 'papers', label: 'Past Papers', body: 'Hi {{name}}, I maintain a solved {{board}} {{subject}} past-paper and marking-guide bundle (latest sessions included). Noticed {{hook}} — want the topic-wise index to check coverage?', updatedAt: now },
+    { id: 'notes', label: 'Notes', body: 'Hello {{name}}! My concise {{board}} {{subject}} notes are exam-board aligned and updated for the current syllabus. Since {{hook}}, I think they would help — may I send a free unit so you can judge the quality?', updatedAt: now }
+  ];
+  await EduDB.bulkPut('templates', templates);
+}
+
+// ── Event wiring ─────────────────────────────────────────────────────────────
+function bindEvents() {
+  // Rail navigation
+  document.querySelectorAll('.railbtn[data-view]').forEach(b => {
+    b.addEventListener('click', () => switchView(b.dataset.view));
+  });
+
+  // Theme
+  $('theme-btn').addEventListener('click', async () => {
+    const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+    applyTheme(cur);
+    await EduDB.localSet({ eduTheme: cur });
+  });
+
+  // Plan
+  $('compile-btn').addEventListener('click', compileNow);
+  $('start-btn').addEventListener('click', startRun);
+  $('scan-active-btn').addEventListener('click', async () => {
+    if (!currentPlan && $('prompt-box').value.trim()) await compileNow();
+    const res = await sendBg({ type: 'EDU_SCAN_ACTIVE', plan: currentPlan });
+    toast(res && res.ok ? 'Scanning the current tab…' : 'Cannot scan this tab (' + ((res && res.error) || 'unknown') + ')');
+  });
+
+  // Lifecycle
+  $('run-btn').addEventListener('click', startRun);
+  $('pause-btn').addEventListener('click', async () => { await sendBg({ type: 'EDU_PAUSE' }); });
+  $('stop-btn').addEventListener('click', async () => { await sendBg({ type: 'EDU_STOP' }); });
+  $('resume-btn').addEventListener('click', async () => {
+    if (bgState.running && bgState.paused) await sendBg({ type: 'EDU_RESUME_LIVE' });
+    else if (resumable) {
+      const res = await sendBg({ type: 'EDU_RESUME_CHECKPOINT' });
+      toast(res && res.ok ? 'Resuming from checkpoint…' : 'No usable checkpoint found');
+    }
+  });
+
+  // Leads filters
+  $('lead-search').addEventListener('input', () => { filters.search = $('lead-search').value.trim(); renderLeads(); });
+  $('fil-stage').addEventListener('change', () => { filters.stage = $('fil-stage').value; renderLeads(); });
+
+  // Pitch
+  $('copy-pitch-btn').addEventListener('click', copyPitch);
+  $('save-tpl-btn').addEventListener('click', savePitchTemplate);
+
+  // Logs
+  $('log-refresh').addEventListener('click', loadLogs);
+
+  // Trash / DNC
+  let purgeArmed = null;
+  $('trash-purge-all').addEventListener('click', async () => {
+    if (purgeArmed) {
+      clearTimeout(purgeArmed);
+      purgeArmed = null;
+      await sendBg({ type: 'EDU_TRASH_PURGE' });
+      renderTrash();
+      toast('Trash purged');
+      return;
+    }
+    toast('Press "Purge all" again to permanently delete');
+    purgeArmed = setTimeout(() => { purgeArmed = null; }, 3000);
+  });
+  $('dnc-add-btn').addEventListener('click', async () => {
+    const v = $('dnc-input').value.trim();
+    if (!v) return;
+    await sendBg({ type: 'EDU_DNC_ADD', value: v, reason: $('dnc-reason').value.trim() });
+    $('dnc-input').value = '';
+    $('dnc-reason').value = '';
+    renderDnc();
+    toast('Added to DNC — future runs will skip it');
+  });
+
+  // Export
+  $('export-csv-btn').addEventListener('click', exportCSV);
+  $('export-json-btn').addEventListener('click', exportJSON);
+  $('tel-csv').addEventListener('click', exportCSV);
+  $('tel-json').addEventListener('click', exportJSON);
+  $('backup-btn').addEventListener('click', backupAll);
+  $('restore-btn').addEventListener('click', () => $('restore-file').click());
+  $('restore-file').addEventListener('change', () => {
+    const f = $('restore-file').files[0];
+    if (f) restoreBackup(f);
+    $('restore-file').value = '';
+  });
+
+  // Settings drawer
+  $('settings-btn').addEventListener('click', async () => { await populateSettings(); openDrawer(true); });
+  $('drawer-close').addEventListener('click', () => openDrawer(false));
+  $('drawer-veil').addEventListener('click', () => openDrawer(false));
+  $('save-settings-btn').addEventListener('click', saveSettings);
+}
+
+// ── Boot ─────────────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', async () => {
+  listenToBackground();
+  bindEvents();
+  renderPresets();
+
+  const theme = await EduDB.localGet('eduTheme', 'dark');
+  applyTheme(theme);
+
+  const [stateRes] = await Promise.all([
+    sendBg({ type: 'EDU_GET_STATE' }),
+    ensureTemplates()
+  ]);
+  syncState(stateRes);
+
+  leads = await EduDB.getAll('leads').catch(() => []);
+
+  // Restore the last prompt/plan draft so reopening the popup keeps context.
+  const draft = await EduDB.localGet('eduDraft', null);
+  if (draft) {
+    $('prompt-box').value = draft.prompt || '';
+    if (draft.plan) { currentPlan = draft.plan; renderChips(); updatePlanBadge(); }
+    if (draft.urls) $('url-queue').value = draft.urls;
+  }
+  $('prompt-box').addEventListener('input', persistDraft);
+  $('url-queue').addEventListener('input', persistDraft);
+
+  renderTplPills();
+  updateStateUI();
+});
+
+let draftTimer = null;
+function persistDraft() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    EduDB.localSet({ eduDraft: { prompt: $('prompt-box').value, plan: currentPlan, urls: $('url-queue').value } });
+  }, 500);
+}
+
+// Persist plan edits too (chips change currentPlan in place).
+setInterval(() => {
+  if (currentPlan) persistDraft();
+}, 4000);
+
+// Test hook for the regression harness.
+if (typeof globalThis !== 'undefined') {
+  globalThis.__eduPopupTest = {
+    csvCell, csvPhoneCell, exportStamp, esc, hookFor, visibleLeads,
+    get leads() { return leads; },
+    set leads(v) { leads = v; },
+    get currentPlan() { return currentPlan; },
+    set currentPlan(v) { currentPlan = v; },
+    get templates() { return templates; },
+    renderLeads, renderFilterPills, renderSignals, renderChips, fillPitch, switchView,
+    get selectedKey() { return selectedKey; },
+    set selectedKey(v) { selectedKey = v; }
+  };
+}
