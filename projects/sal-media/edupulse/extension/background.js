@@ -44,6 +44,9 @@ let lastDomainHit = {};          // domain -> ts
 let backoffs = {};               // domain -> {strikes, until}
 let workTabId = null;            // tab we created for the current item
 let createdTabIds = new Set();
+let runFresh = 0;                // leads created during the current run
+let discoveredCount = 0;         // harvested result links enqueued this run
+const DISCOVERY_CAP = 24;        // max harvested pages per run
 let keepAliveTimer = null;
 let lastDohAt = 0;
 const dohCache = {};             // domain -> {mx, spf, at}
@@ -391,9 +394,25 @@ async function runLoop(token) {
       log('Blocked page on ' + domain + (item.retried ? ' — requeued' : ''), 'warn');
     } else if (result.skipped) {
       log('Skipped ' + (item.url || 'tab') + ' (' + (result.reason || 'unknown') + ')', 'skip');
+    } else if (result.harvested) {
+      clearStrikes(domain);
+      // A search page handed us organic result links: queue the real pages.
+      const queuedDomains = new Set(queue.map(it => it.url ? domainOf(it.url) : '').filter(Boolean));
+      let added = 0;
+      for (const u of result.harvested) {
+        if (discoveredCount >= DISCOVERY_CAP) break;
+        const d = domainOf(u);
+        if (!d || queuedDomains.has(d)) continue;
+        queuedDomains.add(d);
+        queue.push({ url: u, harvested: true });
+        discoveredCount++;
+        added++;
+      }
+      log('Search harvested ' + result.harvested.length + ' link(s) — queued ' + added + ' page(s)', added ? 'ok' : 'info');
     } else {
       clearStrikes(domain);
       const stats = await saveLeads(result.leads, result.url);
+      runFresh += stats.fresh;
       log('Found ' + stats.fresh + ' new lead(s)' +
         (stats.dupes ? ', ' + stats.dupes + ' duplicate' : '') +
         (stats.dnc ? ', ' + stats.dnc + ' DNC' : '') +
@@ -414,8 +433,11 @@ async function runLoop(token) {
   const finished = queueIndex >= queue.length;
   await saveCheckpoint(finished ? 'done' : (stopFlag ? 'stopped' : 'paused'));
   if (finished) await writeSnapshot();
-  log(finished ? 'Run complete — queue exhausted' : (stopFlag ? 'Run stopped' : 'Run halted (cap reached)'), finished ? 'ok' : 'warn');
-  notify({ type: 'EDU_RUN_DONE', finished });
+  log(finished ? 'Run complete — queue exhausted, ' + runFresh + ' new lead(s) this run' : (stopFlag ? 'Run stopped' : 'Run halted (cap reached)'), finished ? 'ok' : 'warn');
+  if (finished && runFresh === 0) {
+    log('0 new leads: enable "Auto-discover" on the Plan view, or queue specific public directory/community URLs — the current sources had nothing extractable', 'warn');
+  }
+  notify({ type: 'EDU_RUN_DONE', finished, fresh: runFresh });
   pushState();
 }
 
@@ -517,6 +539,13 @@ function handleMessage(msg, sender, sendResponse) {
       plan = msg.plan;
       runId = 'run-' + Date.now().toString(36);
       queue = [];
+      runFresh = 0;
+      discoveredCount = 0;
+      if (msg.sources.discover) {
+        const disc = EduPlanner.buildDiscoveryQueries(plan);
+        disc.urls.forEach(u => queue.push({ url: u, discovery: true }));
+        if (disc.urls.length) log('Auto-discover: ' + disc.queries.length + ' search quer' + (disc.queries.length === 1 ? 'y' : 'ies') + ' → ' + disc.urls.length + ' search page(s): ' + disc.queries.join(' | '), 'info');
+      }
       if (msg.sources.includeTabs) {
         const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
         tabs.forEach(tb => { if (!tb.url.startsWith('chrome')) queue.push({ tabId: tb.id, url: '', label: tb.title }); });

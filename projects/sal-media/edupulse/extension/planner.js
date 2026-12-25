@@ -237,9 +237,104 @@
     return merged;
   }
 
+  // ── Auto-discovery: turn a Run Plan into search queries + URLs ─────────────
+  // Server-rendered engines only (no login, no API): DuckDuckGo HTML and Bing.
+  const SEARCH_ENGINES = [
+    { host: 'html.duckduckgo.com', build: q => 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q) },
+    { host: 'www.bing.com',        build: q => 'https://www.bing.com/search?q=' + encodeURIComponent(q) }
+  ];
+
+  // Hosts that search results are full of but that never yield scannable
+  // public contacts (walled, or search engines themselves).
+  const JUNK_HOSTS = [
+    'google.', 'bing.com', 'duckduckgo.com', 'youtube.com', 'youtu.be',
+    'wikipedia.org', 'amazon.', 'facebook.com', 'fb.com', 'instagram.com',
+    'twitter.com', 'x.com', 'tiktok.com', 'pinterest.', 'linkedin.com',
+    'apple.com', 'play.google', 'microsoft.com', 'quora.com'
+  ];
+
+  function isJunkHost(hostname) {
+    const h = String(hostname || '').toLowerCase().replace(/^www\./, '');
+    return !h || JUNK_HOSTS.some(j => h === j || h.includes(j));
+  }
+
+  function isSearchHost(hostname) {
+    const h = String(hostname || '').toLowerCase();
+    return /(^|\.)duckduckgo\.com$|(^|\.)bing\.com$|(^|\.)google\.[a-z.]+$/.test(h);
+  }
+
+  // Decode a search-result href into the real target URL (DDG wraps results
+  // in /l/?uddg=…, Google in /url?q=…); returns '' for ads and junk.
+  function decodeSearchLink(href, baseHost) {
+    try {
+      const u = new URL(href, 'https://' + (baseHost || 'example.com') + '/');
+      if (/duckduckgo\.com$/.test(u.hostname)) {
+        if (u.pathname.startsWith('/y.js')) return '';              // ad
+        const uddg = u.searchParams.get('uddg');
+        if (uddg) return decodeSearchLink(decodeURIComponent(uddg), baseHost);
+        return '';
+      }
+      if (/bing\.com$/.test(u.hostname)) {
+        if (u.pathname.startsWith('/aclick') || u.pathname.startsWith('/ck/')) return ''; // ad/redirect
+        return '';                                                   // bing-internal
+      }
+      if (/google\.[a-z.]+$/.test(u.hostname)) {
+        const q = u.searchParams.get('q') || u.searchParams.get('url');
+        if (u.pathname === '/url' && q && /^https?:\/\//.test(q)) return decodeSearchLink(q, baseHost);
+        return '';
+      }
+      if (!/^https?:$/.test(u.protocol)) return '';
+      if (isJunkHost(u.hostname)) return '';
+      return u.href.split('#')[0];
+    } catch (e) { return ''; }
+  }
+
+  function buildDiscoveryQueries(plan) {
+    const pick = (ids, dict, n) => (ids || []).slice(0, n).map(id => labelOf(dict, id));
+    const boards = plan.boards.length ? pick(plan.boards, BOARDS, 2) : [''];
+    const subjects = plan.subjects.length ? pick(plan.subjects, SUBJECTS, 2) : [''];
+    const regions = plan.regions.length
+      ? pick(plan.regions, REGIONS, 3).filter(r => r !== 'Global')
+      : [''];
+    if (!regions.length) regions.push('');
+
+    const wantsContent = (plan.formats || []).some(f => ['video-course', 'notes', 'past-papers'].includes(f));
+    const wantsTutoring = !plan.formats.length || (plan.formats || []).some(f => ['1-on-1', 'online', 'group', 'academy'].includes(f));
+
+    const intents = [];
+    if (wantsTutoring) {
+      intents.push('tutor needed contact whatsapp');
+      intents.push('"looking for" tutor');
+      intents.push('tuition academy contact email');
+    }
+    if (wantsContent) intents.push('notes past papers buy contact');
+    if (!intents.length) intents.push('tutor contact');
+
+    const queries = [];
+    for (const r of regions) {
+      for (const b of boards) {
+        for (const s of subjects) {
+          for (const it of intents) {
+            const q = [b, s, it, r].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+            if (q && !queries.includes(q)) queries.push(q);
+            if (queries.length >= 4) break;
+          }
+          if (queries.length >= 4) break;
+        }
+        if (queries.length >= 4) break;
+      }
+      if (queries.length >= 4) break;
+    }
+
+    const urls = [];
+    queries.forEach(q => SEARCH_ENGINES.forEach(e => urls.push(e.build(q))));
+    return { queries, urls: urls.slice(0, 8) };
+  }
+
   root.EduPlanner = {
     BOARDS, SUBJECTS, FORMATS, REGIONS, TOUCHPOINTS, LANGS, PRESETS,
     compilePlan, hashPlan, planSummary, expandWithByok, mergePlans,
-    labelOf, uniq, djb2
+    labelOf, uniq, djb2,
+    SEARCH_ENGINES, isJunkHost, isSearchHost, decodeSearchLink, buildDiscoveryQueries
   };
 })(typeof self !== 'undefined' ? self : window);

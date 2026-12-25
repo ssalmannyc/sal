@@ -36,6 +36,15 @@ reports once → worker dedupes, checks DNC, scores, stores in IndexedDB →
 popup renders. Nothing ever leaves the machine except (a) optional BYOK plan
 expansion with **your** key and (b) optional DoH MX lookups — both off by default.
 
+## v1.1.0 — Auto-discover
+
+The Plan view's **Auto-discover** source (on by default) turns the Run Plan
+into live web searches (DuckDuckGo HTML + Bing), harvests the organic result
+links (ads, search engines and walled platforms dropped, one page per
+domain), queues those public pages, and scans them for contacts — so a run
+produces leads from nothing but a prompt. Capped at 24 harvested pages per
+run, one level deep, same pacing/caps as every other source.
+
 ## Build / load (no build step)
 
 1. `chrome://extensions` → enable **Developer mode**.
@@ -45,6 +54,7 @@ expansion with **your** key and (b) optional DoH MX lookups — both off by defa
 
 ## QA checklist
 
+- [ ] Run with only Auto-discover checked -> Logs show the search queries, harvested links, then scanned pages.
 - [ ] Compile the A-Level Chemistry preset → chips for board/subject/formats/exclusions appear and are editable (×, +add).
 - [ ] Start a run over 2–3 public directory URLs → Logs view shows pacing, per-domain gaps, and skip reasons; Leads fill in with scores.
 - [ ] Pause → Resume mid-run; close the popup mid-run and reopen → state reattaches.

@@ -164,10 +164,40 @@
     return '';
   }
 
+  // ── Search-page harvest mode ───────────────────────────────────────────────
+  // On a search-engine results page, do not extract contacts: collect the
+  // organic result links (ads and junk hosts dropped) so the worker can queue
+  // the real pages. One level deep only — harvested pages never harvest again.
+  function harvestSearchLinks(roots, P) {
+    const urls = [];
+    const seenDomains = new Set();
+    anchorsOf(roots).forEach(a => {
+      if (urls.length >= 12) return;
+      const target = P.decodeSearchLink(a.getAttribute('href') || '', location.hostname);
+      if (!target) return;
+      try {
+        const host = new URL(target).hostname.replace(/^www\./, '');
+        if (P.isSearchHost(host) || P.isJunkHost(host)) return;
+        if (seenDomains.has(host)) return;      // one page per domain per search
+        seenDomains.add(host);
+        urls.push(target);
+      } catch (e) {}
+    });
+    return urls;
+  }
+
   // ── Main pass ──────────────────────────────────────────────────────────────
   function extract(plan, adapters) {
     const P = self.EduPlanner;
     const A = self.EduAdapters;
+
+    if (P.isSearchHost(location.hostname)) {
+      const roots0 = collectRoots();
+      const pageText = textOf(document).slice(0, 6000);
+      if (BLOCK_RX.test(pageText)) return { blocked: true, reason: 'block-page' };
+      const harvested = harvestSearchLinks(roots0, P);
+      return { harvested, leads: [], title: document.title.slice(0, 200) };
+    }
     const roots = collectRoots();
     // The <title> often carries the board/subject/city; include it in the
     // signal text (it is not part of body.innerText).

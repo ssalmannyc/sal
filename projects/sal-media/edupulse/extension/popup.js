@@ -222,13 +222,14 @@ async function startRun() {
     if (!currentPlan) { switchView('plan'); toast('Compile a Run Plan first'); return; }
   }
   const sources = {
+    discover: $('src-discover').checked,
     activeTab: $('src-active').checked,
     includeTabs: $('src-tabs').checked,
     urls: $('src-urls').checked
       ? $('url-queue').value.split('\n').map(s => s.trim()).filter(Boolean)
       : []
   };
-  if (!sources.activeTab && !sources.includeTabs && !sources.urls.length) {
+  if (!sources.discover && !sources.activeTab && !sources.includeTabs && !sources.urls.length) {
     toast('Pick at least one source'); return;
   }
   const res = await sendBg({ type: 'EDU_START', plan: currentPlan, sources });
@@ -912,7 +913,13 @@ function listenToBackground() {
       resumable = msg.status === 'paused' || msg.status === 'stopped';
       updateStateUI();
     } else if (msg.type === 'EDU_RUN_DONE') {
-      toast(msg.finished ? 'Run complete 🎉' : 'Run halted — resumable from checkpoint');
+      if (msg.finished) {
+        toast(msg.fresh > 0
+          ? 'Run complete 🎉 ' + msg.fresh + ' new lead(s) — see the Leads view'
+          : 'Run finished with 0 new leads — check the Logs view for why');
+      } else {
+        toast('Run halted — resumable from checkpoint');
+      }
       sendBg({ type: 'EDU_GET_STATE' }).then(syncState);
     }
   });
