@@ -80,9 +80,107 @@ function switchView(name) {
   $('view-' + name).classList.add('active');
   $('nav-' + name).classList.add('active');
   if (name === 'leads') { renderFilterPills(); renderLeads(); renderTplPills(); }
+  if (name === 'social') renderSocial();
   if (name === 'signals') renderSignals();
   if (name === 'logs') loadLogs();
   if (name === 'trash') { renderTrash(); renderDnc(); renderColmap(); }
+}
+
+// ── Social view ──────────────────────────────────────────────────────────────
+let socialLinks = {};
+
+function queryTabs(q) {
+  return new Promise(resolve => {
+    try { chrome.tabs.query(q, t => resolve(chrome.runtime.lastError ? [] : t || [])); } catch (e) { resolve([]); }
+  });
+}
+
+async function renderSocial() {
+  socialLinks = await EduDB.localGet('eduSocialLinks', {});
+  const tabs = await queryTabs({});
+  const [active] = await queryTabs({ active: true, currentWindow: true });
+  const grid = $('soc-grid');
+  grid.innerHTML = '';
+  $('soc-allow').checked = !!settings.socialScan;
+
+  EduSocial.PLATFORMS.forEach(p => {
+    const mine = tabs.filter(t => { const x = EduSocial.platformOf(t.url); return x && x.id === p.id; });
+    const login = mine.some(t => EduSocial.isLoginUrl(t.url));
+    const el = (tag, cls, txt) => { const n = document.createElement(tag); n.className = cls; if (txt) n.textContent = txt; return n; };
+    const card = el('div', 'soc-card');
+    card.dataset.platform = p.id;
+
+    const head = el('div', 'soc-head');
+    head.append(el('span', 'soc-name', p.label),
+      el('span', 'soc-status' + (login ? ' login' : mine.length ? ' open' : ''), login ? 'Log in needed' : mine.length ? 'Open in a tab' : ''));
+    const open = el('button', 'abtn-txt', 'Open / log in');
+    open.addEventListener('click', () => chrome.tabs.create({ url: p.home }));
+    head.appendChild(open);
+    card.appendChild(head);
+
+    const links = el('div', 'soc-links');
+    EduSocial.buildSearches(p, currentPlan, EduPlanner).forEach(s => {
+      const b = el('button', 'soc-link', (s.kind === 'groups' ? 'Groups: ' : 'Search: ') + s.text);
+      b.title = s.text;
+      b.addEventListener('click', () => chrome.tabs.create({ url: s.url }));
+      links.appendChild(b);
+    });
+    card.appendChild(links);
+
+    const own = el('div', 'soc-own');
+    const input = document.createElement('input');
+    input.type = 'url';
+    input.dir = 'ltr';
+    input.placeholder = p.ownHint;
+    input.setAttribute('aria-label', 'Link to my ' + p.label + ' page');
+    input.value = socialLinks[p.id] || '';
+    const save = async () => {
+      const v = EduSocial.cleanOwnLink(p, input.value);
+      if (v === null) { toast('That is not a link to a ' + p.label + ' page'); return ''; }
+      socialLinks[p.id] = v;
+      await EduDB.localSet({ eduSocialLinks: socialLinks });
+      return v;
+    };
+    input.addEventListener('change', save);
+    const go = el('button', 'abtn-txt', 'Open my page');
+    go.addEventListener('click', async () => {
+      const v = await save();
+      if (v) chrome.tabs.create({ url: v });
+      else if (!input.value.trim()) toast('Paste the link to your ' + p.label + ' page first');
+    });
+    own.append(input, go);
+    card.appendChild(own);
+    grid.appendChild(card);
+  });
+
+  // What can be done with the page the user is looking at right now.
+  const here = active && EduSocial.platformOf(active.url);
+  $('soc-now').hidden = !here;
+  if (!here) return;
+  const canScan = here.scan && settings.socialScan && !EduSocial.isLoginUrl(active.url) && !EduSocial.isMessagesUrl(active.url);
+  $('soc-scan-btn').hidden = !canScan;
+  $('soc-own-wrap').hidden = !canScan;
+  $('soc-own').checked = EduSocial.isOwnUrl(active.url, socialLinks[here.id]);
+  $('soc-now-txt').textContent = EduSocial.isLoginUrl(active.url) ? 'Log in to ' + here.label + ' in this tab first.'
+    : canScan ? 'You are on ' + here.label + '. Scroll to load the posts or comments you want, then scan.'
+    : 'You are on ' + here.label + '. Select a post, right-click, and choose “Save this post to EduPulse”.';
+}
+
+const SCAN_ERRORS = {
+  'linkedin': 'LinkedIn does not allow scanning. Select the post and right-click to save it.',
+  'social-not-allowed': 'Turn on “Scan this page” on the Social page first',
+  'run-active': 'Stop the current run first',
+  'not-a-webpage': 'This tab is not a web page',
+  'private-messages': 'Private messages are never read',
+  'login-needed': 'Log in on this site first',
+  'login-walled': 'This page needs a login',
+  'platform-warning': 'This site is showing a warning about your account. Stop scanning it for now.'
+};
+
+async function scanActive(own) {
+  if (!currentPlan && $('prompt-box').value.trim()) await compileNow();
+  const res = await sendBg({ type: 'EDU_SCAN_ACTIVE', plan: currentPlan, own: !!own });
+  toast(res && res.ok ? 'Scanning the current tab…' : SCAN_ERRORS[res && res.error] || 'Cannot scan this tab');
 }
 
 // ── Plan view ────────────────────────────────────────────────────────────────
@@ -379,7 +477,7 @@ function renderLeads() {
       badges.appendChild(b);
     };
     if (l.leadType === 'request') {
-      addB('req', l.who === 'parent' ? 'Parent request' : l.who === 'school' ? 'School request' : 'Request · author unclear',
+      addB('req', l.inquiry ? 'Asked on your page' : l.who === 'parent' ? 'Parent request' : l.who === 'school' ? 'School request' : 'Request · author unclear',
         l.who === 'unclear' ? 'The post does not say who wrote it. Check it is an adult before replying.' : '');
       if (typeof l.ageDays === 'number') addB('tz', l.ageDays === 0 ? 'today' : l.ageDays + 'd ago');
     }
@@ -517,6 +615,7 @@ function renderTplPills() {
 
 function hookFor(l) {
   const s = (l && l.signals) || {};
+  if (l && l.inquiry) return 'your question on our page';
   if (l && l.leadType === 'request') return 'your post looking for help with ' + (l.subject ? EduPlanner.labelOf(EduPlanner.SUBJECTS, l.subject) : 'tutoring');
   if ((s.urgency || []).includes('exam-window')) return 'the exam session is coming up';
   if ((s.gaps || []).includes('past-papers')) return 'you were looking for past papers';
@@ -940,6 +1039,9 @@ function listenToBackground() {
       checkpointAt = msg.at;
       resumable = msg.status === 'paused' || msg.status === 'stopped';
       updateStateUI();
+    } else if (msg.type === 'EDU_SCAN_DONE') {
+      toast(msg.reason ? SCAN_ERRORS[msg.reason] || 'This page could not be scanned'
+        : msg.fresh ? msg.fresh + ' new lead(s) saved. See Leads.' : 'No new leads on this page' + (msg.dupes ? ' (already saved)' : ''));
     } else if (msg.type === 'EDU_RUN_DONE') {
       if (msg.finished) {
         toast(msg.fresh > 0
@@ -996,9 +1098,13 @@ function bindEvents() {
   $('compile-btn').addEventListener('click', compileNow);
   $('start-btn').addEventListener('click', startRun);
   $('scan-active-btn').addEventListener('click', async () => {
-    if (!currentPlan && $('prompt-box').value.trim()) await compileNow();
-    const res = await sendBg({ type: 'EDU_SCAN_ACTIVE', plan: currentPlan });
-    toast(res && res.ok ? 'Scanning the current tab…' : 'Cannot scan this tab (' + ((res && res.error) || 'unknown') + ')');
+    await scanActive(false);
+  });
+  $('soc-scan-btn').addEventListener('click', () => scanActive($('soc-own').checked));
+  $('soc-allow').addEventListener('change', async () => {
+    settings.socialScan = $('soc-allow').checked;
+    await sendBg({ type: 'EDU_SETTINGS', settings });
+    renderSocial();
   });
 
   // Lifecycle
@@ -1098,6 +1204,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   renderTplPills();
   updateStateUI();
+
+  // Opened while looking at a social site: go straight to the Social page.
+  const [active] = await queryTabs({ active: true, currentWindow: true });
+  if (active && EduSocial.platformOf(active.url)) switchView('social');
 });
 
 let draftTimer = null;

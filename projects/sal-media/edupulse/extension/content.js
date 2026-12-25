@@ -348,8 +348,9 @@
       const first = type => (found.find(x => x.type === type) || {});
       const lead1 = first('email').value ? first('email') : first('whatsapp').value ? first('whatsapp') : first('phone');
       const heading = post.querySelector('h1, h2, h3, h4');
-      const clean = P.redactChild(text).replace(/\s+/g, ' ').trim();
-      const title = P.redactChild(heading ? blockText(heading) : clean).replace(/\s+/g, ' ').trim().slice(0, 100);
+      const tidy = t => { const r = P.redactChild(t).replace(/\s+/g, ' ').trim(); return adult ? r : P.maskContacts(r); };
+      const clean = tidy(text);
+      const title = tidy(heading ? blockText(heading) : text).slice(0, 100);
 
       leads.push({
         leadType: 'request', who: c.who, postId: P.djb2(clean.slice(0, 400).toLowerCase()), ageDays: age,
@@ -367,8 +368,14 @@
   }
 
   // ── Main pass ──────────────────────────────────────────────────────────────
-  function extract(plan, adapters) {
+  function extract(plan, adapters, social) {
     const P = self.EduPlanner;
+    // Social sites are read only when the user allowed it and clicked Scan.
+    if (self.EduSocial.isMessagesUrl(location.href)) return { skipped: true, reason: 'private-messages' };
+    if (self.EduSocial.platformOf(location.hostname)) {
+      return social ? self.EduSocial.extractPage(document, location.href, plan, !!social.own, P)
+        : { skipped: true, reason: 'social-not-allowed' };
+    }
     const A = self.EduAdapters;
 
     if (P.isSearchHost(location.hostname)) {
@@ -474,7 +481,7 @@
         if (chrome.runtime.lastError || !ctx) {
           payload = { skipped: true, reason: 'no-context' };
         } else {
-          payload = extract(ctx.plan || { boards: [], subjects: [], codes: [], formats: [], exclusions: [] }, ctx.adapters);
+          payload = extract(ctx.plan || { boards: [], subjects: [], codes: [], formats: [], exclusions: [] }, ctx.adapters, ctx.social);
         }
       } catch (e) {
         payload = { skipped: true, reason: 'extract-error: ' + (e && e.message) };

@@ -7,7 +7,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 'use strict';
 
-importScripts('db.js', 'planner.js', 'adapters.js');
+importScripts('db.js', 'planner.js', 'adapters.js', 'social.js');
 
 // ── Tunables ─────────────────────────────────────────────────────────────────
 const PAGE_TIMEOUT_MS = 25000;        // failsafe per queue item
@@ -44,6 +44,7 @@ let lastDomainHit = {};          // domain -> ts
 let backoffs = {};               // domain -> {strikes, until}
 let workTabId = null;            // tab we created for the current item
 let createdTabIds = new Set();
+let socialScan = null;            // { tabId, own } for one user-clicked social page scan
 let runFresh = 0;                // leads created during the current run
 let discoveredCount = 0;         // harvested result links enqueued this run
 const DISCOVERY_CAP = 24;        // max harvested pages per run
@@ -74,8 +75,50 @@ async function boot() {
 }
 let stateReady = boot();
 
-chrome.runtime.onInstalled.addListener(() => { stateReady = boot(); seedTemplates(); });
+chrome.runtime.onInstalled.addListener(() => { stateReady = boot(); seedTemplates(); createMenu(); });
 chrome.runtime.onStartup.addListener(() => { stateReady = boot(); });
+
+// Right-click → save. Chrome hands over the selected text itself, so nothing
+// is injected into the page the user is on.
+function createMenu() {
+  if (!chrome.contextMenus) return;
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({ id: 'edu-save-selection', title: 'Save this post to EduPulse', contexts: ['selection'] });
+  });
+}
+
+function flashBadge(text, color) {
+  if (!chrome.action || !chrome.action.setBadgeText) return;
+  chrome.action.setBadgeBackgroundColor({ color });
+  chrome.action.setBadgeText({ text });
+  setTimeout(() => chrome.action.setBadgeText({ text: '' }), 4000);
+}
+
+async function saveSelection(info, tab) {
+  await Promise.resolve(stateReady).catch(() => {});
+  const url = (tab && tab.url) || info.pageUrl || '';
+  const text = String(info.selectionText || '').trim();
+  if (EduSocial.isMessagesUrl(url)) { log('Not saved: private messages are never saved', 'warn'); flashBadge('✕', '#b45309'); return; }
+  if (text.length < 5) { flashBadge('✕', '#b45309'); return; }
+  const draft = await EduDB.localGet('eduDraft', null);
+  const usePlan = EduPlanner.normalizePlan(plan || (draft && draft.plan) || null);
+  const r = EduSocial.leadFromText(text, url, { plan: usePlan, manual: true, context: (tab && tab.title) || '' }, EduPlanner);
+  if (!r.lead) {
+    log('Not saved: this looks written by a school-age student', 'warn');
+    flashBadge('✕', '#b45309');
+    return;
+  }
+  const stats = await saveLeads([r.lead], url, { plan: usePlan, runId: 'saved-by-hand' });
+  log(stats.fresh ? 'Saved your selection: ' + r.lead.name
+    : 'Selection not added: ' + (stats.dnc ? 'on your Do-Not-Contact list' : 'already saved or in Trash'), stats.fresh ? 'ok' : 'skip');
+  flashBadge(stats.fresh ? '+1' : '=', stats.fresh ? '#0f766e' : '#64748b');
+  pushState();
+}
+if (chrome.contextMenus) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId === 'edu-save-selection') return saveSelection(info, tab);
+  });
+}
 
 async function seedTemplates() {
   const existing = await EduDB.count('templates').catch(() => 0);
@@ -224,7 +267,8 @@ async function dncMatch(lead) {
   return null;
 }
 
-async function saveLeads(rawLeads, pageUrl) {
+async function saveLeads(rawLeads, pageUrl, origin) {
+  const usePlan = origin ? origin.plan : plan;
   let fresh = 0, dupes = 0, dnc = 0, excluded = 0;
   for (const raw of rawLeads || []) {
     if (raw.excluded) { excluded++; log('Skipped (exclusion "' + raw.excluded + '"): ' + raw.name, 'skip'); continue; }
@@ -236,10 +280,10 @@ async function saveLeads(rawLeads, pageUrl) {
     const hit = await dncMatch(raw);
     if (hit) { dnc++; log('Skipped (DNC: ' + (hit.reason || 'listed') + '): ' + raw.name, 'skip'); continue; }
 
-    const { score, breakdown } = scoreLead(raw, plan);
+    const { score, breakdown } = scoreLead(raw, usePlan);
     const lead = Object.assign({}, raw, {
-      key, runId,
-      planHash: plan ? plan.planHash : '',
+      key, runId: origin ? origin.runId : runId,
+      planHash: usePlan ? usePlan.planHash : '',
       board: (raw.signals && raw.signals.boards[0]) || '',
       format: (raw.signals && raw.signals.formats[0]) || '',
       subject: (raw.signals && raw.signals.subjects[0]) || '',
@@ -341,7 +385,7 @@ function processUrl(url, token) {
             try {
               await chrome.scripting.executeScript({
                 target: { tabId: tab.id },
-                files: ['planner.js', 'adapters.js', 'content.js']
+                files: ['planner.js', 'adapters.js', 'social.js', 'content.js']
               });
             } catch (e) {
               finish({ skipped: true, reason: 'inject-failed: ' + (e && e.message) });
@@ -375,7 +419,7 @@ function processTab(tabId, token) {
       if (msg && msg.type === 'EDU_PAGE_RESULT' && sender.tab && sender.tab.id === tabId) finish(msg);
     };
     chrome.runtime.onMessage.addListener(resultListener);
-    chrome.scripting.executeScript({ target: { tabId }, files: ['planner.js', 'adapters.js', 'content.js'] })
+    chrome.scripting.executeScript({ target: { tabId }, files: ['planner.js', 'adapters.js', 'social.js', 'content.js'] })
       .catch(e => finish({ skipped: true, reason: 'inject-failed: ' + (e && e.message) }));
     if (token !== runToken) finish({ skipped: true, reason: 'cancelled' });
   });
@@ -564,7 +608,8 @@ function handleMessage(msg, sender, sendResponse) {
 
   if (t === 'EDU_GET_CONTEXT') {
     // Content script asking for the plan + adapter selectors.
-    sendResponse({ plan: plan || { boards: [], subjects: [], codes: [], formats: [], exclusions: [] }, adapters });
+    sendResponse({ plan: plan || { boards: [], subjects: [], codes: [], formats: [], exclusions: [] }, adapters,
+      social: socialScan && sender.tab && sender.tab.id === socialScan.tabId ? socialScan : null });
     return;
   }
 
@@ -575,8 +620,13 @@ function handleMessage(msg, sender, sendResponse) {
       saveLeads(msg.leads, msg.url).then(stats => {
         log('Active-tab scan: ' + stats.fresh + ' new lead(s)' + describeSkipped(msg.skippedPosts), stats.fresh ? 'ok' : 'info');
         pushState();
+        notify({ type: 'EDU_SCAN_DONE', fresh: stats.fresh, dupes: stats.dupes, detail: describeSkipped(msg.skippedPosts) });
       });
+    } else if (!running && sender.tab && (msg.skipped || msg.blocked)) {
+      log('Page not scanned (' + (msg.reason || 'unknown') + ')', 'warn');
+      notify({ type: 'EDU_SCAN_DONE', reason: msg.reason || 'unknown' });
     }
+    if (sender.tab && socialScan && sender.tab.id === socialScan.tabId) socialScan = null;
     sendResponse({ ok: true });
     return;
   }
@@ -596,15 +646,18 @@ function handleMessage(msg, sender, sendResponse) {
       }
       if (msg.sources.includeTabs) {
         const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
-        tabs.forEach(tb => { if (!tb.url.startsWith('chrome')) queue.push({ tabId: tb.id, url: '', label: tb.title }); });
+        tabs.forEach(tb => { if (!tb.url.startsWith('chrome') && !EduSocial.platformOf(tb.url) && !EduSocial.isMessagesUrl(tb.url)) queue.push({ tabId: tb.id, url: '', label: tb.title }); });
       }
       (msg.sources.urls || []).forEach(u => {
         const v = String(u).trim();
-        if (/^https?:\/\//i.test(v)) queue.push({ url: v });
+        if (!/^https?:\/\//i.test(v)) return;
+        // Runs never open social sites with the user's account.
+        if (EduSocial.platformOf(v)) { log('Skipped ' + v + ' — use the Social page for this site', 'skip'); return; }
+        queue.push({ url: v });
       });
       if (msg.sources.activeTab) {
         const [tb] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tb && /^https?:/.test(tb.url || '')) queue.unshift({ tabId: tb.id, url: '' });
+        if (tb && /^https?:/.test(tb.url || '') && !EduSocial.platformOf(tb.url)) queue.unshift({ tabId: tb.id, url: '' });
       }
       if (!queue.length) { sendResponse({ ok: false, error: 'empty-queue' }); return; }
       queueIndex = 0;
@@ -711,9 +764,16 @@ function handleMessage(msg, sender, sendResponse) {
     (async () => {
       const [tb] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tb || !/^https?:/.test(tb.url || '')) { sendResponse({ ok: false, error: 'not-a-webpage' }); return; }
+      const platform = EduSocial.platformOf(tb.url);
+      if (platform) {
+        if (running) { sendResponse({ ok: false, error: 'run-active' }); return; }
+        if (!platform.scan) { sendResponse({ ok: false, error: 'linkedin' }); return; }
+        if (!settings.socialScan) { sendResponse({ ok: false, error: 'social-not-allowed' }); return; }
+        socialScan = { tabId: tb.id, own: !!msg.own };
+      }
       if (msg.plan && !running) plan = EduPlanner.normalizePlan(msg.plan);
       try {
-        await chrome.scripting.executeScript({ target: { tabId: tb.id }, files: ['planner.js', 'adapters.js', 'content.js'] });
+        await chrome.scripting.executeScript({ target: { tabId: tb.id }, files: ['planner.js', 'adapters.js', 'social.js', 'content.js'] });
         sendResponse({ ok: true });
       } catch (e) {
         sendResponse({ ok: false, error: e && e.message });

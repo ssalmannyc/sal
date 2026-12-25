@@ -252,6 +252,20 @@
       .replace(/\b(?:at|attends|goes to|studying at|studies at)\s+(?:[A-Z][\w'.-]*\s+){1,5}(?:School|College|Academy|Grammar)\b/g, '[school removed]');
   }
 
+  function looksLikeMinor(text) {
+    const t = String(text || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ');
+    return MINOR_AGE_RX.test(t) || (!PARENT_RX.test(t) && MINOR_RX.test(t));
+  }
+  function mentionsOwnChild(text) { return PARENT_RX.test(String(text || '').replace(/\s+/g, ' ')); }
+
+  // Hide emails and phone numbers in text whose author may not be an adult.
+  function maskContacts(text) {
+    return String(text || '')
+      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}/g, '[contact hidden]')
+      .replace(/[A-Za-z0-9._%+-]+\s*[\[(]\s*at\s*[\])]\s*[A-Za-z0-9-]+\s*[\[(]\s*dot\s*[\])]\s*[A-Za-z]{2,24}/gi, '[contact hidden]')
+      .replace(/(?:\+|\b)\d[\d\s().-]{6,17}\d\b/g, '[contact hidden]');
+  }
+
   // Age in days from "3 days ago" style text; null when there is no date.
   function ageDays(text) {
     const m = String(text || '').match(/\b(\d{1,3}|an?|one)\s*(minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|years?|yrs?)\.?\s+ago\b/i);
@@ -496,7 +510,7 @@
     BOARDS, SUBJECTS, FORMATS, REGIONS, TOUCHPOINTS, LANGS, PRESETS,
     compilePlan, hashPlan, planSummary, expandWithByok, mergePlans,
     labelOf, uniq, djb2, AUDIENCES, normalizePlan, isRequestMode,
-    classifyRequest, redactChild, ageDays, isSupplyHost,
+    classifyRequest, redactChild, maskContacts, looksLikeMinor, mentionsOwnChild, ageDays, isSupplyHost,
     SEARCH_ENGINES, isJunkHost, isSearchHost, decodeSearchLink, buildDiscoveryQueries
   };
 })(typeof self !== 'undefined' ? self : window);

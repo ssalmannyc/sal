@@ -42,6 +42,10 @@
         <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         Leads
       </button>
+      <button class="railbtn" id="nav-social" data-view="social">
+        <svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>
+        Social
+      </button>
       <button class="railbtn" id="nav-signals" data-view="signals">
         <svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
         Signals
@@ -96,6 +100,28 @@
               <button class="btn ghost" id="scan-active-btn">Scan current tab only</button>
               <span class="hintline">1 request per domain · jittered delays · caps &amp; checkpoints apply</span>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── SOCIAL VIEW ── -->
+      <section class="view" id="view-social">
+        <div class="plan-scroll">
+          <div class="soc-now" id="soc-now" hidden>
+            <div class="soc-now-txt" id="soc-now-txt"></div>
+            <label class="srcopt" id="soc-own-wrap"><input type="checkbox" id="soc-own"> This is my own page or post</label>
+            <button class="btn" id="soc-scan-btn">Scan this page</button>
+          </div>
+          <div class="sec-label">Find parents with your own accounts</div>
+          <ol class="soc-steps">
+            <li>Log in on the site itself. EduPulse never asks for your password.</li>
+            <li>Click a search below, then open a post from a parent.</li>
+            <li>Select the post's text, right-click, and choose <b>Save this post to EduPulse</b>.</li>
+          </ol>
+          <div class="soc-grid" id="soc-grid"></div>
+          <div class="soc-risk">
+            <label class="srcopt"><input type="checkbox" id="soc-allow"> Allow “Scan this page” on Facebook, Instagram, TikTok and YouTube</label>
+            <p>Faster, but riskier. These sites restrict tools that collect data, and could limit or close your account. It reads one page, only when you click. It is never available on LinkedIn, and private messages are never read.</p>
           </div>
         </div>
       </section>
@@ -253,6 +279,7 @@
 
 <script src="db.js"></script>
 <script src="planner.js"></script>
+<script src="social.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

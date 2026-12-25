@@ -22,19 +22,46 @@ extension/
 ├── planner.js         Local rule-based Run Plan compiler + optional BYOK expander
 ├── adapters.js        Adapter registry: bundled selector defaults + remote JSON
 │                      config (https-only, shape-validated, 6h cache)
+├── social.js          Facebook, Instagram, TikTok, YouTube, LinkedIn: search links,
+│                      right-click save, opt-in page reading
 ├── db.js              Versioned IndexedDB repo: runs, leads, dnc_list, templates,
 │                      checkpoints, snapshots, logs, trash (+ backup/restore)
 ├── popup.html/.css/.js  780×600 Dark Split-Workbench UI (light mode included):
-│                      sticky top bar, slim rail, 5 views, docked pitch panel,
+│                      sticky top bar, slim rail, 6 views, docked pitch panel,
 │                      bottom telemetry strip, settings drawer
 └── icons/             16/48/128 px
 ```
 
 Data flow: popup compiles plan → worker runs queue → worker injects
-`planner.js + adapters.js + content.js` into each page → content extracts once,
+`planner.js + adapters.js + social.js + content.js` into each page → content extracts once,
 reports once → worker dedupes, checks DNC, scores, stores in IndexedDB →
 popup renders. Nothing ever leaves the machine except (a) optional BYOK plan
 expansion with **your** key and (b) optional DoH MX lookups — both off by default.
+
+## v1.3.0 — Social
+
+EduPulse never asks for, reads or stores social passwords, cookies or tokens.
+You log in on the site itself, in your normal Chrome.
+
+- **Search links** for each platform are built from the Run Plan and open in a
+  tab when clicked.
+- **Right-click save (recommended).** Select a post's text, right-click, choose
+  *Save this post to EduPulse*. Chrome passes the text over, so no code runs on
+  the site. Open the post first so the saved link points to it. Works on any
+  website, including LinkedIn.
+- **Scan this page (off by default).** Reads the posts already loaded on one
+  Facebook, Instagram, TikTok or YouTube page, once per click. It never scrolls,
+  clicks, opens pages or sends messages. On your own page it also saves short
+  questions about price, details or joining.
+
+**Account risk.** These platforms restrict automated data collection, and page
+scanning may break their terms and get an account limited or closed. LinkedIn
+bans extensions that scrape or automate its site, so scanning is not offered
+there. Runs never open social sites.
+
+Private messages are never read or saved. Posts from a page marked "Private
+group" are saved without contact details. If the author is unclear, contact
+details are also hidden in the saved text.
 
 ## v1.2.0 — Request mode (parents, not platforms)
 
@@ -55,9 +82,8 @@ tutor* (set automatically by words such as parents, kids, students, or
 
 Remove that chip to go back to finding schools, academies and other pages.
 
-**Limits.** Facebook and WhatsApp groups need a login and are not searched.
-For a group you belong to, open it and use *Scan current tab only*. Search
-engines can refuse automated searches; the log says so when that happens.
+**Limits.** Runs do not search Facebook or WhatsApp groups; use the Social page
+for Facebook. Search engines can refuse automated searches; the log says so when that happens.
 
 ## Auto-discover
 
@@ -73,6 +99,8 @@ source. Up to 5 pages per site in request mode, otherwise one.
    pick sources, **Start Run**.
 
 ## QA checklist
+
+- [ ] Social: a search link opens the site; selecting text and right-clicking saves it; scanning is refused until allowed, and always on LinkedIn.
 
 - [ ] Prompt with "parents looking for..." -> the Parents chip appears, and leads are individual posts, not tutoring businesses.
 - [ ] Run with only Auto-discover checked -> Logs show the search queries, harvested links, then scanned pages.

@@ -188,6 +188,28 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 }
 .urlbox:focus { outline: none; border-color: var(--accent); }
 .startrow { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.soc-steps { margin: 0 0 12px; padding-inline-start: 18px; font-size: 12px; line-height: 1.65; color: var(--text-2); }
+.soc-steps b { color: var(--text-1); }
+.soc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.soc-card { border: 1px solid var(--border); border-radius: 12px; background: var(--bg-surface); padding: 11px 12px; min-width: 0; }
+.soc-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.soc-name { font-size: 13.5px; font-weight: 800; }
+.soc-status { font-size: 10.5px; font-weight: 700; color: var(--text-3); }
+.soc-status.open { color: var(--ok); }
+.soc-status.login { color: var(--amber); }
+.soc-head .abtn-txt { margin-inline-start: auto; }
+.abtn-txt { border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--text-2); border-radius: 8px; font-size: 11px; font-weight: 700; padding: 5px 9px; cursor: pointer; white-space: nowrap; }
+.abtn-txt:hover { color: var(--text-1); border-color: var(--accent); }
+.soc-links { display: flex; flex-direction: column; gap: 4px; }
+.soc-link { text-align: start; border: 0; background: none; color: var(--accent); font-size: 11.5px; font-weight: 600; padding: 2px 0; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.soc-link:hover { text-decoration: underline; }
+.soc-own { display: flex; gap: 6px; margin-top: 8px; }
+.soc-own input { flex: 1; min-width: 0; height: 28px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg-app); padding: 0 8px; font-size: 11px; }
+.soc-risk { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--amber); border-radius: 12px; background: var(--amber-glow); }
+.soc-risk p { margin: 6px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--text-2); }
+.soc-now { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; padding: 10px 12px; border: 1px solid var(--accent-deep); border-radius: 12px; background: var(--accent-glow); }
+.soc-now[hidden], .soc-now [hidden] { display: none; }
+.soc-now-txt { flex: 1; font-size: 12px; line-height: 1.45; font-weight: 600; }
 .hintline { font-size: 10.5px; color: var(--text-3); }
 
 /* ── Leads view ──────────────────────────────────────────────────────────── */
@@ -261,7 +283,7 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .abtn.del:hover { border-color: var(--err); }
 .abtn.del:hover svg { stroke: var(--err); }
 
-.empty { text-align: center; color: var(--text-3); font-size: 12px; padding: 30px 16px; }
+.empty:not(.planbadge) { text-align: center; color: var(--text-3); font-size: 12px; padding: 30px 16px; }
 .empty b { color: var(--text-2); }
 
 /* Docked pitch panel */
