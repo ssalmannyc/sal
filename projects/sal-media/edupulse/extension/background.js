@@ -47,6 +47,7 @@ let createdTabIds = new Set();
 let runFresh = 0;                // leads created during the current run
 let discoveredCount = 0;         // harvested result links enqueued this run
 const DISCOVERY_CAP = 24;        // max harvested pages per run
+const REQUEST_PAGES_PER_HOST = 5; // request boards hold many separate posts
 let keepAliveTimer = null;
 let lastDohAt = 0;
 const dohCache = {};             // domain -> {mx, spf, at}
@@ -162,6 +163,7 @@ function scoreLead(lead, activePlan) {
   const s = lead.signals || {};
   const p = activePlan || { boards: [], subjects: [], codes: [], formats: [] };
   const parts = [];
+  if (lead.leadType === 'request') return scoreRequest(lead, p);
   const add = (label, pts, max) => parts.push({ label, pts: Math.round(pts), max });
 
   const boardPts = p.boards.length ? (s.boards || []).some(b => p.boards.includes(b)) ? 25 : 0 : ((s.boards || []).length ? 15 : 0);
@@ -186,8 +188,29 @@ function scoreLead(lead, activePlan) {
   return { score: Math.min(100, total), breakdown: parts };
 }
 
+// A person asking for a tutor is worth more than any page that mentions one,
+// so requests are scored mostly on who asked, how recently, and the topic.
+function scoreRequest(lead, p) {
+  const s = lead.signals || {};
+  const hit = (list, wanted, pts) => (list || []).length && (!wanted.length || list.some(x => wanted.includes(x))) ? pts : 0;
+  const age = lead.ageDays;
+  const parts = [
+    { label: 'Direct request', pts: lead.who === 'unclear' ? 20 : 30, max: 30 },
+    { label: 'Subject match', pts: hit(s.subjects, p.subjects, 20), max: 20 },
+    { label: 'Board match', pts: hit(s.boards, p.boards, 10), max: 10 },
+    { label: 'Region match', pts: lead.region && (p.regions || []).includes(lead.region) ? 10 : 0, max: 10 },
+    { label: 'Recent post', pts: age === null || age === undefined ? 0 : age <= 7 ? 10 : age <= 30 ? 6 : 2, max: 10 },
+    { label: 'Contact in post', pts: lead.email || lead.whatsapp || lead.phone ? 10 : 0, max: 10 },
+    { label: 'Format match', pts: hit(s.formats, p.formats, 5), max: 5 },
+    { label: 'Urgency', pts: (s.urgency || []).length ? 5 : 0, max: 5 }
+  ];
+  return { score: parts.reduce((a, x) => a + x.pts, 0), breakdown: parts };
+}
+
 // ── Lead persistence pipeline ────────────────────────────────────────────────
 function leadKey(lead) {
+  // Several requests can share one page, so they are keyed by the post itself.
+  if (lead.leadType === 'request') return EduPlanner.djb2(lead.domain + '|post|' + lead.postId);
   const contact = lead.email || lead.whatsapp || lead.phone || lead.social || lead.url;
   return EduPlanner.djb2(lead.domain + '|' + contact);
 }
@@ -358,6 +381,17 @@ function processTab(tabId, token) {
   });
 }
 
+function describeSkipped(sk) {
+  if (!sk) return '';
+  const bits = [];
+  if (sk.supply) bits.push(sk.supply + ' advert(s)');
+  if (sk.jobs) bits.push(sk.jobs + ' school vacancy(ies)');
+  if (sk.old) bits.push(sk.old + ' older than 6 months');
+  if (sk.offtopic) bits.push(sk.offtopic + ' other subject/region');
+  if (sk.minors) bits.push(sk.minors + ' written by a school-age student (not saved)');
+  return bits.length ? ' · ignored ' + bits.join(', ') : '';
+}
+
 async function runLoop(token) {
   keepAlive(true);
   while (queueIndex < queue.length) {
@@ -375,6 +409,13 @@ async function runLoop(token) {
 
     const item = queue[queueIndex];
     const domain = item.url ? domainOf(item.url) : 'tab';
+    // A search engine that keeps refusing is dropped for this run instead of
+    // waiting out ever longer backoffs for each remaining query.
+    if (item.discovery && backoffs[domain] && backoffs[domain].strikes >= 2) {
+      log(domain + ' is refusing searches — skipping its remaining queries', 'warn');
+      queueIndex++;
+      continue;
+    }
     if (item.url) await rateGate(domain);
     if (token !== runToken || stopFlag) break;
 
@@ -397,18 +438,23 @@ async function runLoop(token) {
     } else if (result.harvested) {
       clearStrikes(domain);
       // A search page handed us organic result links: queue the real pages.
-      const queuedDomains = new Set(queue.map(it => it.url ? domainOf(it.url) : '').filter(Boolean));
+      const perHost = EduPlanner.isRequestMode(plan) ? REQUEST_PAGES_PER_HOST : 1;
+      const queuedUrls = new Set(queue.map(it => it.url));
+      const hostCounts = {};
+      queue.forEach(it => { if (it.url) { const d = domainOf(it.url); hostCounts[d] = (hostCounts[d] || 0) + 1; } });
       let added = 0;
       for (const u of result.harvested) {
         if (discoveredCount >= DISCOVERY_CAP) break;
         const d = domainOf(u);
-        if (!d || queuedDomains.has(d)) continue;
-        queuedDomains.add(d);
+        if (!d || queuedUrls.has(u) || (hostCounts[d] || 0) >= perHost) continue;
+        queuedUrls.add(u);
+        hostCounts[d] = (hostCounts[d] || 0) + 1;
         queue.push({ url: u, harvested: true });
         discoveredCount++;
         added++;
       }
-      log('Search harvested ' + result.harvested.length + ' link(s) — queued ' + added + ' page(s)', added ? 'ok' : 'info');
+      log('Search results: queued ' + added + ' page(s)' +
+        (result.dropped ? ', ignored ' + result.dropped + ' tutoring business(es)' : ''), added ? 'ok' : 'info');
     } else {
       clearStrikes(domain);
       const stats = await saveLeads(result.leads, result.url);
@@ -416,7 +462,7 @@ async function runLoop(token) {
       log('Found ' + stats.fresh + ' new lead(s)' +
         (stats.dupes ? ', ' + stats.dupes + ' duplicate' : '') +
         (stats.dnc ? ', ' + stats.dnc + ' DNC' : '') +
-        (stats.excluded ? ', ' + stats.excluded + ' excluded' : ''), stats.fresh ? 'ok' : 'info');
+        (stats.excluded ? ', ' + stats.excluded + ' excluded' : '') + describeSkipped(result.skippedPosts), stats.fresh ? 'ok' : 'info');
     }
 
     sessionCount++;
@@ -435,7 +481,9 @@ async function runLoop(token) {
   if (finished) await writeSnapshot();
   log(finished ? 'Run complete — queue exhausted, ' + runFresh + ' new lead(s) this run' : (stopFlag ? 'Run stopped' : 'Run halted (cap reached)'), finished ? 'ok' : 'warn');
   if (finished && runFresh === 0) {
-    log('0 new leads: enable "Auto-discover" on the Plan view, or queue specific public directory/community URLs — the current sources had nothing extractable', 'warn');
+    log(EduPlanner.isRequestMode(plan)
+      ? '0 parent requests found. Try fewer chips (one subject, one country), or open a page where parents post and use "Scan current tab only"'
+      : '0 new leads: enable "Auto-discover" on the Plan view, or queue specific public directory/community URLs', 'warn');
   }
   notify({ type: 'EDU_RUN_DONE', finished, fresh: runFresh });
   pushState();
@@ -525,7 +573,7 @@ function handleMessage(msg, sender, sendResponse) {
     // accept results from a manual "scan active tab" without a run.
     if (!running && sender.tab && msg.leads) {
       saveLeads(msg.leads, msg.url).then(stats => {
-        log('Active-tab scan: ' + stats.fresh + ' new lead(s)', stats.fresh ? 'ok' : 'info');
+        log('Active-tab scan: ' + stats.fresh + ' new lead(s)' + describeSkipped(msg.skippedPosts), stats.fresh ? 'ok' : 'info');
         pushState();
       });
     }
@@ -536,7 +584,7 @@ function handleMessage(msg, sender, sendResponse) {
   if (t === 'EDU_START') {
     (async () => {
       if (running) { sendResponse({ ok: false, error: 'already-running' }); return; }
-      plan = msg.plan;
+      plan = EduPlanner.normalizePlan(msg.plan);
       runId = 'run-' + Date.now().toString(36);
       queue = [];
       runFresh = 0;
@@ -613,7 +661,7 @@ function handleMessage(msg, sender, sendResponse) {
         return;
       }
       if (running) { sendResponse({ ok: false, error: 'already-running' }); return; }
-      plan = cp.plan;
+      plan = EduPlanner.normalizePlan(cp.plan);
       runId = cp.runId;
       queue = cp.queue;
       queueIndex = cp.queueIndex;
@@ -663,7 +711,7 @@ function handleMessage(msg, sender, sendResponse) {
     (async () => {
       const [tb] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tb || !/^https?:/.test(tb.url || '')) { sendResponse({ ok: false, error: 'not-a-webpage' }); return; }
-      if (!plan && msg.plan) plan = msg.plan;
+      if (msg.plan && !running) plan = EduPlanner.normalizePlan(msg.plan);
       try {
         await chrome.scripting.executeScript({ target: { tabId: tb.id }, files: ['planner.js', 'adapters.js', 'content.js'] });
         sendResponse({ ok: true });

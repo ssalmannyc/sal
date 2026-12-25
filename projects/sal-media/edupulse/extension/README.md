@@ -36,14 +36,34 @@ reports once → worker dedupes, checks DNC, scores, stores in IndexedDB →
 popup renders. Nothing ever leaves the machine except (a) optional BYOK plan
 expansion with **your** key and (b) optional DoH MX lookups — both off by default.
 
-## v1.1.0 — Auto-discover
+## v1.2.0 — Request mode (parents, not platforms)
 
-The Plan view's **Auto-discover** source (on by default) turns the Run Plan
-into live web searches (DuckDuckGo HTML + Bing), harvests the organic result
-links (ads, search engines and walled platforms dropped, one page per
-domain), queues those public pages, and scans them for contacts — so a run
-produces leads from nothing but a prompt. Capped at 24 harvested pages per
-run, one level deep, same pacing/caps as every other source.
+When the plan's **Who you want to reach** chip includes *Parents requesting a
+tutor* (set automatically by words such as parents, kids, students, or
+"looking for a tutor"), a run looks for individual "tutor wanted" posts:
+
+- Searches are phrased the way parents write, plus `site:` searches of Reddit,
+  TeacherOn and one classifieds or community site for the chosen country.
+- Tutoring marketplaces, adverts, articles and testimonials are ignored.
+- Each matching post becomes its own lead, with its text, age and link.
+  Contacts are taken only from inside that post, never from the page footer.
+- Posts older than 6 months, or about another subject or country, are skipped.
+- A post that appears to be written by a school-age student is not saved. If
+  the author is unclear, the lead has the link only, with no contact details.
+- A child's name, age and school are stripped where the text pattern is
+  recognised. This is rule-based, so check a post before relying on it.
+
+Remove that chip to go back to finding schools, academies and other pages.
+
+**Limits.** Facebook and WhatsApp groups need a login and are not searched.
+For a group you belong to, open it and use *Scan current tab only*. Search
+engines can refuse automated searches; the log says so when that happens.
+
+## Auto-discover
+
+Turns the Run Plan into DuckDuckGo and Bing searches, then scans up to 24 of
+the result pages, one level deep, with the same pacing and caps as every other
+source. Up to 5 pages per site in request mode, otherwise one.
 
 ## Build / load (no build step)
 
@@ -54,6 +74,7 @@ run, one level deep, same pacing/caps as every other source.
 
 ## QA checklist
 
+- [ ] Prompt with "parents looking for..." -> the Parents chip appears, and leads are individual posts, not tutoring businesses.
 - [ ] Run with only Auto-discover checked -> Logs show the search queries, harvested links, then scanned pages.
 - [ ] Compile the A-Level Chemistry preset → chips for board/subject/formats/exclusions appear and are editable (×, +add).
 - [ ] Start a run over 2–3 public directory URLs → Logs view shows pacing, per-domain gaps, and skip reasons; Leads fill in with scores.

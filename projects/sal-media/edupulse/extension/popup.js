@@ -16,7 +16,7 @@ let resumable = false;
 let checkpointAt = null;
 let dailyUsed = 0;
 let settings = { sessionCap: 60, dailyCap: 200, pauseOnTabSwitch: false, dohEnabled: false, byokEnabled: false, remoteAdapterUrl: '' };
-let filters = { board: '', format: '', stage: '', search: '' };
+let filters = { type: '', board: '', format: '', stage: '', search: '' };
 let logLinesInDom = 0;
 
 const STAGES = [
@@ -99,6 +99,7 @@ function renderPresets() {
 }
 
 const CHIP_GROUPS = [
+  ['audience', 'Who you want to reach', 'AUDIENCES'],
   ['boards', 'Boards', 'BOARDS'], ['subjects', 'Subjects', 'SUBJECTS'], ['codes', 'Syllabus codes', null],
   ['formats', 'Formats', 'FORMATS'], ['regions', 'Regions', 'REGIONS'],
   ['touchpoints', 'Required touchpoints', 'TOUCHPOINTS'], ['exclusions', 'Exclusions', null]
@@ -311,6 +312,7 @@ function renderFilterPills() {
 function visibleLeads() {
   const q = filters.search.toLowerCase();
   return leads.filter(l => {
+    if (filters.type && (l.leadType === 'request' ? 'request' : 'page') !== filters.type) return false;
     if (filters.board && l.board !== filters.board) return false;
     if (filters.format && l.format !== filters.format) return false;
     if (filters.stage && l.stage !== filters.stage) return false;
@@ -329,6 +331,7 @@ function contactSummary(l) {
   if (l.whatsapp) bits.push('◎ ' + l.whatsapp);
   if (l.phone && l.phone !== l.whatsapp) bits.push('☏ ' + l.phone);
   if (l.social) bits.push(l.social);
+  if (!bits.length && l.leadType === 'request') bits.push('Reply on the post · ' + l.domain);
   if (!bits.length) bits.push('🌐 ' + (l.domain || 'website only'));
   return bits;
 }
@@ -375,6 +378,11 @@ function renderLeads() {
       if (title) b.title = title;
       badges.appendChild(b);
     };
+    if (l.leadType === 'request') {
+      addB('req', l.who === 'parent' ? 'Parent request' : l.who === 'school' ? 'School request' : 'Request · author unclear',
+        l.who === 'unclear' ? 'The post does not say who wrote it. Check it is an adult before replying.' : '');
+      if (typeof l.ageDays === 'number') addB('tz', l.ageDays === 0 ? 'today' : l.ageDays + 'd ago');
+    }
     addB('board', l.board && EduPlanner.labelOf(EduPlanner.BOARDS, l.board));
     addB('fmt', l.format && EduPlanner.labelOf(EduPlanner.FORMATS, l.format));
     const reg = regionInfo(l.region);
@@ -382,6 +390,13 @@ function renderLeads() {
     addB('src', l.sourceTag, 'Where this contact came from — never inferred');
     if (l.signals && l.signals.urgency && l.signals.urgency.includes('exam-window')) addB('urgent', 'exam window');
     card.appendChild(badges);
+
+    if (l.leadType === 'request' && l.snippet) {
+      const sn = document.createElement('div');
+      sn.className = 'lc-snippet';
+      sn.textContent = l.snippet;
+      card.appendChild(sn);
+    }
 
     const contact = document.createElement('div');
     contact.className = 'lc-contact';
@@ -420,6 +435,16 @@ function renderLeads() {
     });
     const acts = document.createElement('div');
     acts.className = 'lc-acts';
+
+    const openBtn = document.createElement('button');
+    openBtn.className = 'abtn';
+    openBtn.title = l.leadType === 'request' ? 'Open the post' : 'Open the page';
+    openBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3"/></svg>';
+    openBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      if (/^https?:\/\//i.test(l.url || '')) chrome.tabs.create({ url: l.url });
+    });
+    acts.appendChild(openBtn);
 
     const copyBtn = document.createElement('button');
     copyBtn.className = 'abtn';
@@ -492,6 +517,7 @@ function renderTplPills() {
 
 function hookFor(l) {
   const s = (l && l.signals) || {};
+  if (l && l.leadType === 'request') return 'your post looking for help with ' + (l.subject ? EduPlanner.labelOf(EduPlanner.SUBJECTS, l.subject) : 'tutoring');
   if ((s.urgency || []).includes('exam-window')) return 'the exam session is coming up';
   if ((s.gaps || []).includes('past-papers')) return 'you were looking for past papers';
   if ((s.gaps || []).includes('notes')) return 'you were looking for good notes';
@@ -507,7 +533,7 @@ function fillPitch() {
   const l = leads.find(x => x.key === selectedKey);
   const reg = l && regionInfo(l.region);
   const vals = {
-    name: (l && l.name) || 'there',
+    name: (l && l.leadType !== 'request' && l.name) || 'there',
     board: l && l.board ? EduPlanner.labelOf(EduPlanner.BOARDS, l.board) : (currentPlan && currentPlan.boards[0] ? EduPlanner.labelOf(EduPlanner.BOARDS, currentPlan.boards[0]) : 'your board'),
     subject: l && l.subject ? EduPlanner.labelOf(EduPlanner.SUBJECTS, l.subject) : (currentPlan && currentPlan.subjects[0] ? EduPlanner.labelOf(EduPlanner.SUBJECTS, currentPlan.subjects[0]) : 'your subject'),
     format: l && l.format ? EduPlanner.labelOf(EduPlanner.FORMATS, l.format) : (currentPlan && currentPlan.formats[0] ? EduPlanner.labelOf(EduPlanner.FORMATS, currentPlan.formats[0]) : 'online'),
@@ -737,6 +763,8 @@ async function renderDnc() {
 
 // ── Export ───────────────────────────────────────────────────────────────────
 const EXPORT_COLUMNS = [
+  { id: 'who', label: 'Lead type', get: l => l.leadType === 'request' ? (l.who === 'unclear' ? 'request (author unclear)' : l.who + ' request') : 'page' },
+  { id: 'ageDays', label: 'Post age (days)', get: l => l.ageDays },
   { id: 'name', label: 'Name', get: l => l.name },
   { id: 'score', label: 'Score', get: l => l.score },
   { id: 'board', label: 'Board', get: l => l.board && EduPlanner.labelOf(EduPlanner.BOARDS, l.board) },
@@ -987,6 +1015,7 @@ function bindEvents() {
 
   // Leads filters
   $('lead-search').addEventListener('input', () => { filters.search = $('lead-search').value.trim(); renderLeads(); });
+  $('fil-type').addEventListener('change', () => { filters.type = $('fil-type').value; renderLeads(); });
   $('fil-stage').addEventListener('change', () => { filters.stage = $('fil-stage').value; renderLeads(); });
 
   // Pitch
@@ -1061,7 +1090,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const draft = await EduDB.localGet('eduDraft', null);
   if (draft) {
     $('prompt-box').value = draft.prompt || '';
-    if (draft.plan) { currentPlan = draft.plan; renderChips(); updatePlanBadge(); }
+    if (draft.plan) { currentPlan = EduPlanner.normalizePlan(draft.plan); renderChips(); updatePlanBadge(); }
     if (draft.urls) $('url-queue').value = draft.urls;
   }
   $('prompt-box').addEventListener('input', persistDraft);

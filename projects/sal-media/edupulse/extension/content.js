@@ -28,7 +28,7 @@
     'video-course': /(?:need|looking for|recommend).{0,40}(?:video course|recorded lectures?|online course)/i
   };
   const ROLE_EMAIL_RX = /^(info|admin|contact|admissions?|office|support|hello|enquir(?:y|ies)|sales)@/i;
-  const BLOCK_RX = /unusual traffic|are you a robot|captcha|access denied|rate limit|too many requests/i;
+  const BLOCK_RX = /unusual traffic|bots use duckduckgo|verify you are human|are you a robot|captcha|access denied|rate limit|too many requests/i;
   const LOGIN_RX = /(?:log|sign) ?in to (?:view|see|continue)|join (?:this )?group to view|create an account to/i;
 
   const SOCIAL_HOSTS = {
@@ -168,22 +168,202 @@
   // On a search-engine results page, do not extract contacts: collect the
   // organic result links (ads and junk hosts dropped) so the worker can queue
   // the real pages. One level deep only — harvested pages never harvest again.
-  function harvestSearchLinks(roots, P) {
-    const urls = [];
-    const seenDomains = new Set();
+  function harvestSearchLinks(roots, P, plan) {
+    const requestMode = P.isRequestMode(plan);
+    const perDomain = requestMode ? 5 : 1;
+    const wanted = [], maybe = [], counts = {}, seen = new Set();
+    let dropped = 0;
     anchorsOf(roots).forEach(a => {
-      if (urls.length >= 12) return;
       const target = P.decodeSearchLink(a.getAttribute('href') || '', location.hostname);
-      if (!target) return;
-      try {
-        const host = new URL(target).hostname.replace(/^www\./, '');
-        if (P.isSearchHost(host) || P.isJunkHost(host)) return;
-        if (seenDomains.has(host)) return;      // one page per domain per search
-        seenDomains.add(host);
-        urls.push(target);
-      } catch (e) {}
+      if (!target || seen.has(target)) return;
+      seen.add(target);
+      let host = '';
+      try { host = new URL(target).hostname.replace(/^www\./, ''); } catch (e) { return; }
+      if (P.isSearchHost(host) || P.isJunkHost(host)) return;
+      let bucket = maybe;
+      if (requestMode) {
+        // The result's own title and snippet already show most adverts.
+        const box = a.closest('.result, .b_algo, article, li') || a;
+        const kind = P.classifyRequest(box.innerText || '', plan).kind;
+        const hiring = (plan.audience || []).includes('schools');
+        if (P.isSupplyHost(host) || kind === 'supply' || (kind === 'job' && !hiring)) { dropped++; return; }
+        if (kind === 'request') bucket = wanted;
+      }
+      if ((counts[host] || 0) >= perDomain) return;
+      counts[host] = (counts[host] || 0) + 1;
+      bucket.push(target);
     });
-    return urls;
+    return { urls: wanted.concat(maybe).slice(0, 12), dropped };
+  }
+
+  // ── Contacts inside one scope (a page or a single post) ────────────────────
+  function gatherContacts(anchors, scanText, withSocial) {
+    const contacts = new Map(); // id -> {type, value, sourceTag, extra}
+    const addContact = (type, value, sourceTag, extra) => {
+      if (!value) return;
+      const id = type + ':' + value;
+      if (!contacts.has(id)) contacts.set(id, Object.assign({ type, value, sourceTag }, extra || {}));
+    };
+    anchors.forEach(a => {
+      const href = a.getAttribute('href') || '';
+      if (/^mailto:/i.test(href)) addContact('email', normEmail(href.replace(/^mailto:/i, '').split('?')[0]), 'public-link');
+      else if (/^tel:/i.test(href)) addContact('phone', normPhone(href.replace(/^tel:/i, '')), 'public-link');
+      else {
+        const wp = waPhone(href);
+        if (wp) addContact('whatsapp', wp, 'public-link');
+        else if (withSocial) {
+          const soc = socialOf(href);
+          if (soc) addContact('social', soc.handle, 'public-link', { platform: soc.platform, url: soc.url });
+        }
+      }
+    });
+    (scanText.match(EMAIL_RX) || []).forEach(e => addContact('email', normEmail(e), 'on-page'));
+    let om;
+    OBFUS_RX.lastIndex = 0;
+    while ((om = OBFUS_RX.exec(scanText)) !== null) {
+      addContact('email', normEmail(om[1] + '@' + om[2] + '.' + om[3]), 'on-page');
+    }
+    (scanText.match(PHONE_RX) || []).forEach(p => addContact('phone', normPhone(p), 'on-page'));
+    return contacts;
+  }
+
+  // ── Request mode: find individual "tutor wanted" posts ─────────────────────
+  const POST_MAX = 1800;
+  const POST_CLASS_RX = /(?:^|[\s_-])(?:post|card|listing|item|job|result|comment|thread|advert|entry|message)(?:$|[\s_-])/i;
+  const TEXT_TAGS = /^(?:P|SPAN|H[1-6]|A|B|STRONG|EM|I|BR|TIME|SMALL)$/;
+
+  function blockText(el) { return (el.innerText || el.textContent || '').trim(); }
+
+  const POST_PART_RX = /title|head|meta|author|foot|body|content|text|link|desc|list(?:$|\s)|lists|feed|wrap/i;
+
+  function isPostCard(el, cardSel) {
+    if ((cardSel && el.matches(cardSel)) || /^(?:ARTICLE|LI|TR)$/.test(el.tagName) || el.getAttribute('role') === 'article') return true;
+    if (TEXT_TAGS.test(el.tagName)) return false;
+    return (el.getAttribute('class') || '').split(/\s+/).some(c => POST_CLASS_RX.test(c) && !POST_PART_RX.test(c));
+  }
+
+  // Grow a matching line to the whole post around it, so the title, the body
+  // and what the author says about themselves are always judged together,
+  // without swallowing neighbouring posts, the page header or the site footer.
+  function growToPost(el, cardSel, others) {
+    for (let c = el; c && c.tagName !== 'BODY'; c = c.parentElement) {
+      if ((c.textContent || '').length > POST_MAX) break;
+      if (isPostCard(c, cardSel)) return c;
+    }
+    const isHead = n => !!n.closest('h1, h2, h3, h4');
+    let cur = el;
+    for (let i = 0; i < 12; i++) {
+      const up = cur.parentElement;
+      if (!up || /^(?:BODY|HTML)$/.test(up.tagName)) return cur;
+      if (up.querySelector('nav, footer, header, aside')) return cur;
+      if ((up.textContent || '').length > POST_MAX) return cur;
+      if (up.querySelectorAll('h1, h2, h3, h4').length > 1) return cur;
+      // A title and its body belong together; two untitled requests do not.
+      if (others.some(o => o !== el && up.contains(o) && !cur.contains(o) && !isHead(o) && !isHead(el))) return cur;
+      if (!TEXT_TAGS.test(cur.tagName)) {
+        const twins = [...up.children].filter(c => c.tagName === cur.tagName && c.className === cur.className && blockText(c).length > 15);
+        if (twins.length > 1 && !(cur.className === '' && up.querySelector('h1, h2, h3, h4'))) return cur;
+      }
+      cur = up;
+    }
+    return cur;
+  }
+
+  function findPosts(roots, plan, adapter, P) {
+    const cardSel = (adapter.cards || []).join(', ');
+    const posts = [];
+    roots.forEach(r => {
+      const hits = [];
+      const els = [...r.querySelectorAll('article, [role="article"], li, tr, td, section, div, p, h1, h2, h3, h4, a, span')].slice(0, 15000);
+      els.forEach(el => {
+        const len = (el.textContent || '').length;
+        if (len < 15 || len > POST_MAX || el.closest('nav, footer, header, script, style, form')) return;
+        if (P.classifyRequest(blockText(el), plan).kind !== 'none') hits.push(el);
+      });
+      const deepest = hits.filter(h => !hits.some(o => o !== h && h.contains(o)));
+      deepest.forEach(h => {
+        const post = growToPost(h, cardSel, deepest);
+        if (posts.some(p => p === post || p.contains(post))) return;
+        for (let i = posts.length - 1; i >= 0; i--) if (post.contains(posts[i])) posts.splice(i, 1);
+        posts.push(post);
+      });
+    });
+    return posts;
+  }
+
+  function postLink(post) {
+    const here = location.href.split('#')[0];
+    const links = [...post.querySelectorAll('a[href]')].concat(post.closest('a[href]') || []).filter(a => {
+      try {
+        const u = new URL(a.getAttribute('href'), location.href);
+        return u.hostname === location.hostname && u.pathname.length > 1 && !/\/(?:u|user|users|profile|member|login|signup|register)\//i.test(u.pathname);
+      } catch (e) { return false; }
+    });
+    const best = links.find(a => /comments|thread|post|\/ad|job|listing|item/i.test(a.getAttribute('href'))) ||
+      links.find(a => a.closest('h1, h2, h3, h4') || a.querySelector('h1, h2, h3, h4'));
+    return (best ? new URL(best.getAttribute('href'), location.href).href.split('#')[0] : here).slice(0, 500);
+  }
+
+  function postAge(post, single, P) {
+    const el = post.querySelector('time[datetime]') || (single ? document.querySelector('time[datetime]') : null);
+    const ts = el ? Date.parse(el.getAttribute('datetime')) : NaN;
+    if (!isNaN(ts)) return Math.max(0, Math.round((Date.now() - ts) / 86400000));
+    return P.ageDays(blockText(post));
+  }
+
+  function extractRequests(plan, roots, adapter, P, lang, dir) {
+    const skippedPosts = { supply: 0, minors: 0, jobs: 0, old: 0, offtopic: 0 };
+    const context = document.title + ' ' + location.href.replace(/[-_/+.]|%20/g, ' ');
+    const regions = (plan.regions || []).filter(r => r !== 'global');
+    const planRegionHit = txt => regions.find(id => (P.REGIONS.find(r => r.id === id) || { rx: /$^/ }).rx.test(txt)) || '';
+    const hiring = (plan.audience || []).includes('schools');
+    const leads = [];
+    const posts = findPosts(roots, plan, adapter, P);
+
+    posts.forEach(post => {
+      if (leads.length >= MAX_LEADS_PER_PAGE) return;
+      const text = blockText(post);
+      const c = P.classifyRequest(text, plan);
+      if (c.kind === 'supply' || c.kind === 'none') { skippedPosts.supply++; return; }
+      if (c.kind === 'job' && !hiring) { skippedPosts.jobs++; return; }
+      // Never store a school-age child's own post or contact details.
+      if (c.who === 'minor') { skippedPosts.minors++; return; }
+
+      const signals = tagSignals(text, plan, P);
+      const topic = signals.subjects.length ? signals : tagSignals(context, plan, P);
+      if ((plan.subjects || []).length && !topic.subjects.length) { skippedPosts.offtopic++; return; }
+      signals.subjects = topic.subjects;
+      if (!signals.boards.length) signals.boards = tagSignals(context, plan, P).boards;
+      signals.demand = true;
+
+      const region = planRegionHit(text) || regionGuess(text, P) || planRegionHit(context) || regionGuess(context, P);
+      if (regions.length && region && !regions.includes(region)) { skippedPosts.offtopic++; return; }
+
+      const age = postAge(post, posts.length === 1, P);
+      if (age !== null && age > 180) { skippedPosts.old++; return; }
+
+      // Contacts only from inside the post, and only when an adult wrote it.
+      const adult = c.who === 'parent' || c.who === 'school';
+      const found = adult ? [...gatherContacts([...post.querySelectorAll('a[href]')], text, false).values()] : [];
+      const first = type => (found.find(x => x.type === type) || {});
+      const lead1 = first('email').value ? first('email') : first('whatsapp').value ? first('whatsapp') : first('phone');
+      const heading = post.querySelector('h1, h2, h3, h4');
+      const clean = P.redactChild(text).replace(/\s+/g, ' ').trim();
+      const title = P.redactChild(heading ? blockText(heading) : clean).replace(/\s+/g, ' ').trim().slice(0, 100);
+
+      leads.push({
+        leadType: 'request', who: c.who, postId: P.djb2(clean.slice(0, 400).toLowerCase()), ageDays: age,
+        name: title, role: '', url: postLink(post),
+        domain: location.hostname.replace(/^www\./, ''), website: location.origin,
+        email: first('email').value || '', phone: first('phone').value || '', whatsapp: first('whatsapp').value || '',
+        social: '', socialPlatform: '', socialUrl: '',
+        sourceTag: lead1.sourceTag || 'post-link',
+        snippet: clean.slice(0, 280), lang, dir, region, signals,
+        excluded: (plan.exclusions || []).find(x => text.toLowerCase().includes(x)) || '',
+        foundAt: Date.now()
+      });
+    });
+    return { leads, skippedPosts, title: document.title.slice(0, 200) };
   }
 
   // ── Main pass ──────────────────────────────────────────────────────────────
@@ -195,8 +375,8 @@
       const roots0 = collectRoots();
       const pageText = textOf(document).slice(0, 6000);
       if (BLOCK_RX.test(pageText)) return { blocked: true, reason: 'block-page' };
-      const harvested = harvestSearchLinks(roots0, P);
-      return { harvested, leads: [], title: document.title.slice(0, 200) };
+      const { urls: harvested, dropped } = harvestSearchLinks(roots0, P, plan);
+      return { harvested, dropped, leads: [], title: document.title.slice(0, 200) };
     }
     const roots = collectRoots();
     // The <title> often carries the board/subject/city; include it in the
@@ -219,27 +399,7 @@
     const lang = (document.documentElement.getAttribute('lang') || '').slice(0, 10);
     const dir = (document.documentElement.getAttribute('dir') || '').slice(0, 3);
 
-    // Contacts from explicit links (highest trust), then visible text.
-    const contacts = new Map(); // id -> {type, value, sourceTag, extra}
-    const addContact = (type, value, sourceTag, extra) => {
-      if (!value) return;
-      const id = type + ':' + value;
-      if (!contacts.has(id)) contacts.set(id, Object.assign({ type, value, sourceTag }, extra || {}));
-    };
-
-    anchors.forEach(a => {
-      const href = a.getAttribute('href') || '';
-      if (/^mailto:/i.test(href)) addContact('email', normEmail(href.replace(/^mailto:/i, '').split('?')[0]), 'public-link');
-      else if (/^tel:/i.test(href)) addContact('phone', normPhone(href.replace(/^tel:/i, '')), 'public-link');
-      else {
-        const wp = waPhone(href);
-        if (wp) addContact('whatsapp', wp, 'public-link');
-        else {
-          const soc = socialOf(href);
-          if (soc) addContact('social', soc.handle, 'public-link', { platform: soc.platform, url: soc.url });
-        }
-      }
-    });
+    if (P.isRequestMode(plan)) return extractRequests(plan, roots, adapter, P, lang, dir);
 
     // Prefer adapter-scoped contact blocks for text scanning.
     let scanText = '';
@@ -250,13 +410,7 @@
     });
     scanText = (scanText.trim() ? scanText + '\n' + text : text).slice(0, MAX_TEXT);
 
-    (scanText.match(EMAIL_RX) || []).forEach(e => addContact('email', normEmail(e), 'on-page'));
-    let om;
-    OBFUS_RX.lastIndex = 0;
-    while ((om = OBFUS_RX.exec(scanText)) !== null) {
-      addContact('email', normEmail(om[1] + '@' + om[2] + '.' + om[3]), 'on-page');
-    }
-    (scanText.match(PHONE_RX) || []).forEach(p => addContact('phone', normPhone(p), 'on-page'));
+    const contacts = gatherContacts(anchors, scanText, true);
 
     const signals = tagSignals(text, plan, P);
     const region = regionGuess(text, P);
